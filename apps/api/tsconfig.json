@@ -8,7 +8,6 @@
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
     "sourceMap": true,
-    "incremental": true,
     "types": ["node"]
   },
   "include": ["src"]

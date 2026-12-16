@@ -39,7 +39,7 @@ pnpm --filter api db:migrate
 ## 开发命令
 
 ```bash
-pnpm --filter api dev          # 启动后端 http://localhost:3000/api/v1/health
+pnpm --filter api dev          # 启动后端 http://localhost:3001/api/v1/health
 pnpm --filter admin dev        # 启动管理后台 http://localhost:5173
 pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram/dist
 ```
