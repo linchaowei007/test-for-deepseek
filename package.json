@@ -1,0 +1,26 @@
+{
+  "name": "local-supermarket",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter api dev",
+    "dev:admin": "pnpm --filter admin dev",
+    "dev:miniprogram": "pnpm --filter miniprogram dev:weapp",
+    "build": "pnpm -r build",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "^24.0.0",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "3.2.7"
+  }
+}

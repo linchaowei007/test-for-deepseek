@@ -1,0 +1,20 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  '@parcel/watcher': true
+  '@prisma/client': true
+  '@prisma/engines': true
+  '@swc/core': true
+  '@tarojs/binding': true
+  '@tarojs/cli': true
+  core-js: true
+  core-js-pure: true
+  esbuild: true
+  prisma: true
+minimumReleaseAgeExclude:
+  - '@nestjs/common@11.2.14'
+  - '@nestjs/core@11.2.14'
+  - '@nestjs/platform-express@11.2.14'
+  - '@vue/language-core@3.4.2'
+  - vue-tsc@3.4.2

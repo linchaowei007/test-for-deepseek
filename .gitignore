@@ -1,0 +1,28 @@
+node_modules/
+dist/
+lib/
+coverage/
+.turbo/
+.generated/
+*.tsbuildinfo
+
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Miniprogram build output
+apps/miniprogram/dist/
+apps/miniprogram/.temp/
+apps/miniprogram/.rnTemp/
+apps/miniprogram/.swc/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log
+npm-debug.log*
+pnpm-debug.log*
