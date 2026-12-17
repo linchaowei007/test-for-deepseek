@@ -6,3 +6,183 @@ datasource db {
   provider = "mysql"
   url      = env("DATABASE_URL")
 }
+
+enum ProductStatus {
+  ON_SALE
+  OFF_SALE
+}
+
+enum SkuStatus {
+  ON_SALE
+  OFF_SALE
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  PICKING
+  DELIVERING
+  COMPLETED
+  CANCELLED
+  REFUNDING
+  REFUNDED
+}
+
+enum PaymentStatus {
+  SUCCESS
+}
+
+model Store {
+  id               String    @id @default(cuid())
+  name             String
+  address          String
+  latitude         Float
+  longitude        Float
+  deliveryRadiusKm Float    @map("delivery_radius_km")
+  isOpen           Boolean   @default(true) @map("is_open")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  deletedAt        DateTime? @map("deleted_at")
+
+  inventories Inventory[]
+  orders      Order[]
+
+  @@map("stores")
+}
+
+model Product {
+  id          String        @id @default(cuid())
+  name        String
+  description String?       @db.Text
+  status      ProductStatus @default(ON_SALE)
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+  deletedAt   DateTime?     @map("deleted_at")
+
+  skus Sku[]
+
+  @@map("products")
+}
+
+model Sku {
+  id         String     @id @default(cuid())
+  productId  String     @map("product_id")
+  name       String
+  priceCents Int        @map("price_cents")
+  status     SkuStatus   @default(ON_SALE)
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+  deletedAt  DateTime?  @map("deleted_at")
+
+  product     Product     @relation(fields: [productId], references: [id])
+  inventories Inventory[]
+  orderItems  OrderItem[]
+
+  @@index([productId])
+  @@map("skus")
+}
+
+model Inventory {
+  id        String   @id @default(cuid())
+  storeId   String   @map("store_id")
+  skuId     String   @map("sku_id")
+  stock     Int      @default(0)
+  reserved  Int      @default(0)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  store Store @relation(fields: [storeId], references: [id])
+  sku   Sku   @relation(fields: [skuId], references: [id])
+
+  @@unique([storeId, skuId])
+  @@map("inventories")
+}
+
+model Customer {
+  id        String   @id @default(cuid())
+  openid    String?  @unique
+  nickname  String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  orders Order[]
+
+  @@map("customers")
+}
+
+model Order {
+  id             String      @id @default(cuid())
+  orderNo        String      @unique @map("order_no")
+  customerId     String      @map("customer_id")
+  storeId        String      @map("store_id")
+  status         OrderStatus @default(PENDING_PAYMENT)
+  totalCents     Int         @map("total_cents")
+  receiverName   String      @map("receiver_name")
+  receiverPhone  String      @map("receiver_phone")
+  addressDetail  String      @map("address_detail") @db.Text
+  latitude       Float
+  longitude      Float
+  remark         String?     @db.Text
+  idempotencyKey String      @map("idempotency_key")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+  paidAt         DateTime?   @map("paid_at")
+  cancelledAt    DateTime?   @map("cancelled_at")
+  deletedAt      DateTime?   @map("deleted_at")
+
+  customer   Customer         @relation(fields: [customerId], references: [id])
+  store      Store            @relation(fields: [storeId], references: [id])
+  items      OrderItem[]
+  statusLogs OrderStatusLog[]
+  payments   Payment[]
+
+  @@unique([customerId, idempotencyKey])
+  @@index([customerId, createdAt])
+  @@index([storeId, status])
+  @@map("orders")
+}
+
+model OrderItem {
+  id             String   @id @default(cuid())
+  orderId        String   @map("order_id")
+  skuId          String   @map("sku_id")
+  productName    String   @map("product_name")
+  skuName        String   @map("sku_name")
+  unitPriceCents Int      @map("unit_price_cents")
+  quantity       Int
+  subtotalCents  Int      @map("subtotal_cents")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id])
+  sku   Sku   @relation(fields: [skuId], references: [id])
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderStatusLog {
+  id         String       @id @default(cuid())
+  orderId    String       @map("order_id")
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus  @map("to_status")
+  remark     String?
+  createdAt  DateTime     @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("order_status_log")
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  orderId       String        @map("order_id")
+  transactionId String        @unique @map("transaction_id")
+  provider      String        @default("WECHAT_MOCK")
+  amountCents   Int           @map("amount_cents")
+  status        PaymentStatus @default(SUCCESS)
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("payments")
+}

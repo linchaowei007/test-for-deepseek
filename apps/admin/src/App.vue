@@ -1,36 +1,508 @@
 <script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue';
+import { ElMessage } from 'element-plus';
 import { formatPrice } from '@supermarket/shared';
+import {
+  adminApi,
+  type AdminOrder,
+  type AdminProduct,
+  type AdminSku,
+  type SaleStatus,
+  type Store,
+} from './api/admin';
 
-const examplePrice = formatPrice(1990);
+interface SkuRow {
+  productId: string;
+  productName: string;
+  description: string | null;
+  sku: AdminSku;
+}
+
+const activeTab = ref('products');
+const stores = ref<Store[]>([]);
+const selectedStoreId = ref('');
+const products = ref<AdminProduct[]>([]);
+const orders = ref<AdminOrder[]>([]);
+const loadingProducts = ref(false);
+const loadingOrders = ref(false);
+
+const skuRows = computed<SkuRow[]>(() =>
+  products.value.flatMap((product) =>
+    product.skus.map((sku) => ({
+      productId: product.id,
+      productName: product.name,
+      description: product.description,
+      sku,
+    })),
+  ),
+);
+
+const selectedStore = computed(() =>
+  stores.value.find((store) => store.id === selectedStoreId.value),
+);
+
+function showError(error: unknown, fallback: string): void {
+  ElMessage.error(error instanceof Error ? error.message : fallback);
+}
+
+async function loadStores(): Promise<void> {
+  try {
+    stores.value = await adminApi.listStores();
+    if (!selectedStoreId.value && stores.value.length > 0) {
+      selectedStoreId.value = stores.value[0]?.id ?? '';
+    }
+    if (selectedStoreId.value) {
+      await loadProducts();
+    }
+  } catch (error) {
+    showError(error, '加载门店失败');
+  }
+}
+
+async function loadProducts(): Promise<void> {
+  if (!selectedStoreId.value) {
+    products.value = [];
+    return;
+  }
+  loadingProducts.value = true;
+  try {
+    products.value = await adminApi.listProducts(selectedStoreId.value);
+  } catch (error) {
+    showError(error, '加载商品失败');
+  } finally {
+    loadingProducts.value = false;
+  }
+}
+
+async function loadOrders(): Promise<void> {
+  loadingOrders.value = true;
+  try {
+    orders.value = await adminApi.listOrders();
+  } catch (error) {
+    showError(error, '加载订单失败');
+  } finally {
+    loadingOrders.value = false;
+  }
+}
+
+const createDialogVisible = ref(false);
+const creating = ref(false);
+const createForm = reactive({
+  name: '',
+  description: '',
+  skuName: '',
+  priceCents: 100,
+  stock: 10,
+});
+
+function openCreateDialog(): void {
+  if (!selectedStoreId.value) {
+    ElMessage.warning('请先选择门店');
+    return;
+  }
+  createForm.name = '';
+  createForm.description = '';
+  createForm.skuName = '';
+  createForm.priceCents = 100;
+  createForm.stock = 10;
+  createDialogVisible.value = true;
+}
+
+async function submitCreate(): Promise<void> {
+  if (!selectedStoreId.value) {
+    return;
+  }
+  if (!createForm.name.trim() || !createForm.skuName.trim()) {
+    ElMessage.warning('请填写商品名称和规格名称');
+    return;
+  }
+  creating.value = true;
+  try {
+    await adminApi.createProduct({
+      storeId: selectedStoreId.value,
+      name: createForm.name.trim(),
+      description: createForm.description.trim() || undefined,
+      skus: [
+        {
+          name: createForm.skuName.trim(),
+          priceCents: createForm.priceCents,
+          stock: createForm.stock,
+        },
+      ],
+    });
+    ElMessage.success('商品已创建');
+    createDialogVisible.value = false;
+    await loadProducts();
+  } catch (error) {
+    showError(error, '创建商品失败');
+  } finally {
+    creating.value = false;
+  }
+}
+
+const editDialogVisible = ref(false);
+const savingEdit = ref(false);
+const editForm = reactive({
+  skuId: '',
+  productName: '',
+  name: '',
+  priceCents: 0,
+  status: 'ON_SALE' as SaleStatus,
+});
+
+function openEditDialog(row: SkuRow): void {
+  editForm.skuId = row.sku.id;
+  editForm.productName = row.productName;
+  editForm.name = row.sku.name;
+  editForm.priceCents = row.sku.priceCents;
+  editForm.status = row.sku.status;
+  editDialogVisible.value = true;
+}
+
+async function submitEdit(): Promise<void> {
+  if (!editForm.name.trim()) {
+    ElMessage.warning('请填写规格名称');
+    return;
+  }
+  savingEdit.value = true;
+  try {
+    await adminApi.updateSku(editForm.skuId, {
+      name: editForm.name.trim(),
+      priceCents: editForm.priceCents,
+      status: editForm.status,
+    });
+    ElMessage.success('SKU 已更新');
+    editDialogVisible.value = false;
+    await loadProducts();
+  } catch (error) {
+    showError(error, '更新 SKU 失败');
+  } finally {
+    savingEdit.value = false;
+  }
+}
+
+const stockDialogVisible = ref(false);
+const savingStock = ref(false);
+const stockForm = reactive({
+  skuId: '',
+  productName: '',
+  skuName: '',
+  stock: 0,
+  reserved: 0,
+});
+
+function openStockDialog(row: SkuRow): void {
+  stockForm.skuId = row.sku.id;
+  stockForm.productName = row.productName;
+  stockForm.skuName = row.sku.name;
+  stockForm.stock = row.sku.stock;
+  stockForm.reserved = row.sku.reserved;
+  stockDialogVisible.value = true;
+}
+
+async function submitStock(): Promise<void> {
+  if (!selectedStoreId.value) {
+    return;
+  }
+  savingStock.value = true;
+  try {
+    await adminApi.setStock({
+      storeId: selectedStoreId.value,
+      skuId: stockForm.skuId,
+      stock: stockForm.stock,
+    });
+    ElMessage.success('库存已更新');
+    stockDialogVisible.value = false;
+    await loadProducts();
+  } catch (error) {
+    showError(error, '更新库存失败');
+  } finally {
+    savingStock.value = false;
+  }
+}
+
+const orderStatusLabels: Record<string, string> = {
+  PENDING_PAYMENT: '待支付',
+  PAID: '已支付',
+  PICKING: '拣货中',
+  DELIVERING: '配送中',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+  REFUNDING: '退款中',
+  REFUNDED: '已退款',
+};
+
+type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger';
+
+function statusLabel(status: string): string {
+  return orderStatusLabels[status] ?? status;
+}
+
+function statusTagType(status: string): TagType {
+  switch (status) {
+    case 'PAID':
+      return 'primary';
+    case 'PICKING':
+      return 'warning';
+    case 'DELIVERING':
+      return 'primary';
+    case 'COMPLETED':
+      return 'success';
+    case 'CANCELLED':
+    case 'REFUNDED':
+      return 'info';
+    case 'REFUNDING':
+      return 'danger';
+    default:
+      return 'warning';
+  }
+}
+
+function formatDateTime(value: string | null): string {
+  if (!value) {
+    return '-';
+  }
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(new Date(value));
+}
+
+onMounted(async () => {
+  await loadStores();
+  await loadOrders();
+});
 </script>
 
 <template>
   <el-container class="admin-layout">
     <el-header class="admin-header">
       <span class="admin-title">本地超市管理后台</span>
+      <div class="admin-actions">
+        <el-select
+          v-model="selectedStoreId"
+          class="store-select"
+          placeholder="选择门店"
+          @change="loadProducts"
+        >
+          <el-option
+            v-for="store in stores"
+            :key="store.id"
+            :label="`${store.name}${store.isOpen ? '' : '（休息中）'}`"
+            :value="store.id"
+          />
+        </el-select>
+        <el-tag v-if="selectedStore" :type="selectedStore.isOpen ? 'success' : 'info'">
+          {{ selectedStore.isOpen ? '营业中' : '休息中' }}
+        </el-tag>
+      </div>
     </el-header>
+
     <el-main>
       <el-card shadow="never">
-        <p>开发环境已就绪，示例金额：{{ examplePrice }}</p>
-        <el-button type="primary">开始使用</el-button>
+        <el-tabs v-model="activeTab">
+          <el-tab-pane label="商品与库存" name="products">
+            <div class="toolbar">
+              <el-button type="primary" @click="openCreateDialog">新增商品</el-button>
+              <el-button :loading="loadingProducts" @click="loadProducts">刷新</el-button>
+            </div>
+            <el-table
+              v-loading="loadingProducts"
+              :data="skuRows"
+              row-key="sku.id"
+              empty-text="暂无商品，请点击“新增商品”"
+            >
+              <el-table-column label="商品">
+                <template #default="{ row }">
+                  <div class="product-name">{{ row.productName }}</div>
+                  <div v-if="row.description" class="muted">{{ row.description }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column prop="sku.name" label="规格" min-width="120" />
+              <el-table-column label="价格" width="120">
+                <template #default="{ row }">{{ formatPrice(row.sku.priceCents) }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="row.sku.status === 'ON_SALE' ? 'success' : 'info'">
+                    {{ row.sku.status === 'ON_SALE' ? '在售' : '下架' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="sku.stock" label="可售库存" width="110" />
+              <el-table-column prop="sku.reserved" label="已预占" width="100" />
+              <el-table-column label="操作" width="180">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="openEditDialog(row)">编辑</el-button>
+                  <el-button link type="primary" @click="openStockDialog(row)">改库存</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane label="订单" name="orders">
+            <div class="toolbar">
+              <el-button :loading="loadingOrders" @click="loadOrders">刷新订单</el-button>
+            </div>
+            <el-table
+              v-loading="loadingOrders"
+              :data="orders"
+              row-key="id"
+              empty-text="暂无订单"
+            >
+              <el-table-column prop="orderNo" label="订单号" width="200" />
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="商品" min-width="240">
+                <template #default="{ row }">
+                  <div v-for="(item, index) in row.items" :key="item.id ?? index">
+                    {{ item.productName }}（{{ item.skuName }}）× {{ item.quantity }}
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="金额" width="120">
+                <template #default="{ row }">{{ formatPrice(row.totalCents) }}</template>
+              </el-table-column>
+              <el-table-column label="收货人" width="180">
+                <template #default="{ row }">
+                  {{ row.receiverName }} / {{ row.receiverPhone }}
+                </template>
+              </el-table-column>
+              <el-table-column label="下单时间" width="190">
+                <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="支付时间" width="190">
+                <template #default="{ row }">{{ formatDateTime(row.paidAt) }}</template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+        </el-tabs>
       </el-card>
     </el-main>
+
+    <el-dialog v-model="createDialogVisible" title="新增商品" width="460px">
+      <el-form label-width="100px">
+        <el-form-item label="商品名称" required>
+          <el-input v-model="createForm.name" maxlength="100" placeholder="例如：农夫山泉 550ml" />
+        </el-form-item>
+        <el-form-item label="商品描述">
+          <el-input v-model="createForm.description" maxlength="500" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="规格名称" required>
+          <el-input v-model="createForm.skuName" maxlength="100" placeholder="例如：550ml/瓶" />
+        </el-form-item>
+        <el-form-item label="价格（分）" required>
+          <el-input-number v-model="createForm.priceCents" :min="0" :step="100" />
+        </el-form-item>
+        <el-form-item label="初始库存" required>
+          <el-input-number v-model="createForm.stock" :min="0" :step="1" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creating" @click="submitCreate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="editDialogVisible" title="编辑 SKU" width="440px">
+      <el-form label-width="100px">
+        <el-form-item label="商品">
+          <span>{{ editForm.productName }}</span>
+        </el-form-item>
+        <el-form-item label="规格名称" required>
+          <el-input v-model="editForm.name" maxlength="100" />
+        </el-form-item>
+        <el-form-item label="价格（分）" required>
+          <el-input-number v-model="editForm.priceCents" :min="0" :step="100" />
+        </el-form-item>
+        <el-form-item label="销售状态">
+          <el-select v-model="editForm.status">
+            <el-option label="在售" value="ON_SALE" />
+            <el-option label="下架" value="OFF_SALE" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingEdit" @click="submitEdit">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="stockDialogVisible" title="调整可售库存" width="420px">
+      <el-form label-width="100px">
+        <el-form-item label="商品">
+          <span>{{ stockForm.productName }}（{{ stockForm.skuName }}）</span>
+        </el-form-item>
+        <el-form-item label="已预占">
+          <span>{{ stockForm.reserved }}</span>
+        </el-form-item>
+        <el-form-item label="可售库存" required>
+          <el-input-number v-model="stockForm.stock" :min="0" :step="1" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="stockDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingStock" @click="submitStock">保存</el-button>
+      </template>
+    </el-dialog>
   </el-container>
 </template>
 
 <style scoped>
+:global(body) {
+  margin: 0;
+}
+
 .admin-layout {
   min-height: 100vh;
+  background: #f5f7fa;
 }
 
 .admin-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  background: #ffffff;
   border-bottom: 1px solid var(--el-border-color);
 }
 
 .admin-title {
   font-size: 18px;
   font-weight: 600;
+}
+
+.admin-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.store-select {
+  width: 240px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.product-name {
+  font-weight: 500;
+}
+
+.muted {
+  margin-top: 2px;
+  color: #909399;
+  font-size: 12px;
 }
 </style>

@@ -30,10 +30,11 @@ pnpm --filter api db:generate
 docker compose up -d
 ```
 
-首次接入数据库时执行迁移：
+执行数据库迁移并写入演示数据（演示门店 + 2 个示例商品/SKU）：
 
 ```bash
 pnpm --filter api db:migrate
+pnpm --filter api db:seed
 ```
 
 ## 开发命令
@@ -44,10 +45,20 @@ pnpm --filter admin dev        # 启动管理后台 http://localhost:5173
 pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram/dist
 ```
 
-小程序编译后用微信开发者工具导入 `apps/miniprogram` 目录。
+管理后台本地默认使用 `VITE_ADMIN_TOKEN=dev-admin-token` 访问 `/api/v1/admin/*`（与 `apps/api/.env` 中的 `ADMIN_TOKEN` 对应，生产环境必须替换）。接口细节见 [docs/api.md](docs/api.md)。
+
+## MVP 已实现功能
+
+- 商品与 SKU 管理、门店可售库存管理（最小管理后台页面）
+- 服务端购物车计价 `POST /api/v1/cart/quote`
+- 下单：幂等键、门店营业与配送围栏校验、服务端重新计价并保存快照、原子预占库存、订单状态机与状态日志
+- 取消待支付订单并回补库存
+- Mock 微信支付回调（HMAC 验签、交易号幂等、金额校验）
 
 ## 检查
 
 ```bash
 pnpm lint && pnpm typecheck && pnpm test
 ```
+
+> `pnpm test` 包含库存并发集成测试，需要本地 MySQL 容器已启动并完成迁移。

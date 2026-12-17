@@ -1,8 +1,22 @@
 import 'reflect-metadata';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
 import { ResponseInterceptor } from './common/response.interceptor';
+
+function loadEnv(): void {
+  const candidates = [resolve(process.cwd(), '.env'), resolve(__dirname, '..', '.env')];
+  for (const file of candidates) {
+    if (existsSync(file)) {
+      process.loadEnvFile(file);
+      return;
+    }
+  }
+}
+
+loadEnv();
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);

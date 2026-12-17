@@ -1,0 +1,75 @@
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { SkuStatus } from '@prisma/client';
+import { z } from 'zod';
+import { AdminAuthGuard } from '../auth/admin-auth.guard';
+import { ZodValidationPipe } from '../common/zod-validation.pipe';
+import { CatalogService } from './catalog.service';
+
+const listProductsQuerySchema = z.object({
+  storeId: z.string().min(1),
+});
+
+type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;
+
+const createProductSchema = z.strictObject({
+  storeId: z.string().min(1),
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().max(500).optional(),
+  skus: z
+    .array(
+      z.strictObject({
+        name: z.string().trim().min(1).max(100),
+        priceCents: z.number().int().min(0).max(10_000_000),
+        stock: z.number().int().min(0).max(1_000_000),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+
+type CreateProductDto = z.infer<typeof createProductSchema>;
+
+const updateSkuSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(100).optional(),
+    priceCents: z.number().int().min(0).max(10_000_000).optional(),
+    status: z.enum(['ON_SALE', 'OFF_SALE']).optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined || value.priceCents !== undefined || value.status !== undefined,
+    { message: '至少提供一个需要更新的字段' },
+  );
+
+type UpdateSkuDto = z.infer<typeof updateSkuSchema>;
+
+@Controller('admin')
+@UseGuards(AdminAuthGuard)
+export class AdminCatalogController {
+  constructor(private readonly catalogService: CatalogService) {}
+
+  @Get('products')
+  listProducts(
+    @Query(new ZodValidationPipe(listProductsQuerySchema)) query: ListProductsQuery,
+  ): ReturnType<CatalogService['listAdminProducts']> {
+    return this.catalogService.listAdminProducts(query.storeId);
+  }
+
+  @Post('products')
+  createProduct(
+    @Body(new ZodValidationPipe(createProductSchema)) body: CreateProductDto,
+  ): ReturnType<CatalogService['createProduct']> {
+    return this.catalogService.createProduct(body);
+  }
+
+  @Patch('skus/:skuId')
+  updateSku(
+    @Param('skuId') skuId: string,
+    @Body(new ZodValidationPipe(updateSkuSchema)) body: UpdateSkuDto,
+  ): ReturnType<CatalogService['updateSku']> {
+    return this.catalogService.updateSku(skuId, {
+      ...body,
+      status: body.status as SkuStatus | undefined,
+    });
+  }
+}

@@ -10,7 +10,8 @@
     "test": "vitest run",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
-    "db:deploy": "prisma migrate deploy"
+    "db:deploy": "prisma migrate deploy",
+    "db:seed": "ts-node -P tsconfig.json src/scripts/seed.ts"
   },
   "dependencies": {
     "@nestjs/common": "11.2.14",

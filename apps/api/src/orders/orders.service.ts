@@ -1,0 +1,236 @@
+import { OrderStatus as PrismaOrderStatus, Prisma } from '@prisma/client';
+import { Injectable } from '@nestjs/common';
+import { AppError, ErrorCode, type OrderStatus } from '@supermarket/shared';
+import { normalizeItems } from '../cart/pricing';
+import { PricingService } from '../cart/pricing.service';
+import { InventoryService } from '../inventory/inventory.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { isWithinDeliveryRange } from '../stores/delivery';
+import { generateOrderNo } from './order-no';
+import { OrderStateMachine } from './order-state-machine';
+import type { CreateOrderDto } from './order.schema';
+
+const orderDetailInclude = {
+  items: { orderBy: { createdAt: 'asc' as const } },
+  statusLogs: { orderBy: { createdAt: 'asc' as const } },
+  payments: { orderBy: { createdAt: 'asc' as const } },
+} satisfies Prisma.OrderInclude;
+
+type OrderDetail = Prisma.OrderGetPayload<{ include: typeof orderDetailInclude }>;
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly pricingService: PricingService,
+    private readonly inventoryService: InventoryService,
+  ) {}
+
+  async createOrder(
+    customerId: string,
+    idempotencyKey: string,
+    input: CreateOrderDto,
+  ): Promise<OrderDetail> {
+    const existingOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
+    if (existingOrder) {
+      return existingOrder;
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const store = await tx.store.findFirst({
+          where: { id: input.storeId, deletedAt: null },
+        });
+        if (!store) {
+          throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
+        }
+        if (!store.isOpen) {
+          throw new AppError(ErrorCode.STORE_CLOSED, '门店休息中', 409);
+        }
+        if (
+          !isWithinDeliveryRange(
+            store.latitude,
+            store.longitude,
+            store.deliveryRadiusKm,
+            input.address.latitude,
+            input.address.longitude,
+          )
+        ) {
+          throw new AppError(ErrorCode.OUT_OF_DELIVERY_RANGE, '配送地址超出配送范围', 400);
+        }
+
+        const quote = await this.pricingService.quote(input.storeId, input.items, tx);
+        const normalizedItems = normalizeItems(input.items);
+        await this.inventoryService.reserve(tx, input.storeId, normalizedItems);
+
+        return tx.order.create({
+          data: {
+            orderNo: generateOrderNo(),
+            customerId,
+            storeId: input.storeId,
+            status: PrismaOrderStatus.PENDING_PAYMENT,
+            totalCents: quote.totalCents,
+            receiverName: input.address.receiverName,
+            receiverPhone: input.address.receiverPhone,
+            addressDetail: input.address.detail,
+            latitude: input.address.latitude,
+            longitude: input.address.longitude,
+            remark: input.remark ?? null,
+            idempotencyKey,
+            items: {
+              create: quote.lines.map((line) => ({
+                skuId: line.skuId,
+                productName: line.productName,
+                skuName: line.skuName,
+                unitPriceCents: line.unitPriceCents,
+                quantity: line.quantity,
+                subtotalCents: line.subtotalCents,
+              })),
+            },
+            statusLogs: {
+              create: {
+                fromStatus: null,
+                toStatus: PrismaOrderStatus.PENDING_PAYMENT,
+                remark: '创建订单',
+              },
+            },
+          },
+          include: orderDetailInclude,
+        });
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const duplicatedOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
+        if (duplicatedOrder) {
+          return duplicatedOrder;
+        }
+      }
+      throw error;
+    }
+  }
+
+  listOrders(customerId: string): Promise<
+    Array<{
+      id: string;
+      orderNo: string;
+      status: PrismaOrderStatus;
+      totalCents: number;
+      createdAt: Date;
+      items: Array<{
+        productName: string;
+        skuName: string;
+        unitPriceCents: number;
+        quantity: number;
+        subtotalCents: number;
+      }>;
+    }>
+  > {
+    return this.prisma.order.findMany({
+      where: { customerId, deletedAt: null },
+      orderBy: { createdAt: 'desc' },
+      include: { items: { orderBy: { createdAt: 'asc' } } },
+    });
+  }
+
+  async getOrder(customerId: string, orderId: string): Promise<OrderDetail> {
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, customerId, deletedAt: null },
+      include: orderDetailInclude,
+    });
+    if (!order) {
+      throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+    }
+    return order;
+  }
+
+  async cancelOrder(customerId: string, orderId: string): Promise<OrderDetail> {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findFirst({
+        where: { id: orderId, customerId, deletedAt: null },
+        include: { items: true },
+      });
+      if (!order) {
+        throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+      }
+
+      OrderStateMachine.assertTransition(order.status, PrismaOrderStatus.CANCELLED);
+
+      const updated = await tx.order.updateMany({
+        where: { id: order.id, status: order.status },
+        data: { status: PrismaOrderStatus.CANCELLED, cancelledAt: new Date() },
+      });
+      if (updated.count !== 1) {
+        throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
+      }
+
+      await tx.orderStatusLog.create({
+        data: {
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: PrismaOrderStatus.CANCELLED,
+          remark: '用户取消订单',
+        },
+      });
+      await this.inventoryService.release(
+        tx,
+        order.storeId,
+        order.items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
+      );
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderDetailInclude,
+      });
+    });
+  }
+
+  listAllOrders(status?: OrderStatus): Promise<
+    Array<{
+      id: string;
+      orderNo: string;
+      status: PrismaOrderStatus;
+      totalCents: number;
+      receiverName: string;
+      receiverPhone: string;
+      createdAt: Date;
+      paidAt: Date | null;
+      items: Array<{
+        productName: string;
+        skuName: string;
+        unitPriceCents: number;
+        quantity: number;
+        subtotalCents: number;
+      }>;
+    }>
+  > {
+    return this.prisma.order.findMany({
+      where: {
+        deletedAt: null,
+        ...(status ? { status: status as PrismaOrderStatus } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      include: { items: { orderBy: { createdAt: 'asc' } } },
+    });
+  }
+
+  async getOrderForAdmin(orderId: string): Promise<OrderDetail> {
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, deletedAt: null },
+      include: orderDetailInclude,
+    });
+    if (!order) {
+      throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+    }
+    return order;
+  }
+
+  private findByCustomerAndKey(
+    customerId: string,
+    idempotencyKey: string,
+  ): Promise<OrderDetail | null> {
+    return this.prisma.order.findUnique({
+      where: { customerId_idempotencyKey: { customerId, idempotencyKey } },
+      include: orderDetailInclude,
+    });
+  }
+}
