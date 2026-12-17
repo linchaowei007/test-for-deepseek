@@ -16,6 +16,7 @@ apps/miniprogram/dist/
 apps/miniprogram/.temp/
 apps/miniprogram/.rnTemp/
 apps/miniprogram/.swc/
+apps/miniprogram/project.private.config.json
 
 # Editors / OS
 .DS_Store

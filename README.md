@@ -65,7 +65,7 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 pnpm --filter miniprogram dev:weapp
 ```
 
-小程序默认请求 `http://localhost:3001/api/v1`，可通过环境变量 `TARO_APP_API_BASE_URL` 覆盖。购物车与登录态保存在小程序本地存储中；开发环境使用 `WECHAT_LOGIN_MOCK=true` 自动调用开发登录。
+小程序默认请求 `http://localhost:3001/api/v1`，可通过环境变量 `TARO_APP_API_BASE_URL` 覆盖。购物车与登录态保存在小程序本地存储中；开发环境使用 `WECHAT_LOGIN_MOCK=true` 自动调用开发登录。当前 `project.config.json` 使用微信开发者工具生成的测试号 AppID，正式发布前请替换为正式 AppID；`project.private.config.json` 为本机 IDE 配置，已加入 `.gitignore`。
 
 ## 检查
 
