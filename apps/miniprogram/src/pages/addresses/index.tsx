@@ -117,17 +117,18 @@ export default function AddressesPage() {
             <View
               key={address.id}
               className={`card address-card ${selecting ? 'address-card--selectable' : ''}`}
-              onClick={() => chooseAddress(address)}
             >
-              <View className='row-between'>
-                <View className='row address-card__head'>
-                  <Text className='title'>{address.receiverName}</Text>
-                  <Text className='muted'>{address.receiverPhone}</Text>
-                  {address.isDefault ? <Text className='tag'>默认</Text> : null}
+              <View className='address-card__content' onClick={() => chooseAddress(address)}>
+                <View className='row-between'>
+                  <View className='row address-card__head'>
+                    <Text className='title'>{address.receiverName}</Text>
+                    <Text className='muted'>{address.receiverPhone}</Text>
+                    {address.isDefault ? <Text className='tag'>默认</Text> : null}
+                  </View>
+                  {selecting ? <Text className='tag'>选择</Text> : null}
                 </View>
-                {selecting ? <Text className='tag'>选择</Text> : null}
+                <View className='address-card__detail'>{address.fullAddress}</View>
               </View>
-              <View className='address-card__detail'>{address.fullAddress}</View>
               <View className='btn-row'>
                 {!address.isDefault ? (
                   <View
