@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { formatPrice, type PricingMode } from '@supermarket/shared';
+import AdminLogin from './AdminLogin.vue';
+import {
+  ADMIN_UNAUTHORIZED_EVENT,
+  clearAdminToken,
+  getAdminToken,
+  setAdminToken,
+} from './auth';
 import {
   adminApi,
   type AdminCoupon,
   type AdminCustomer,
+  type AdminLoginResult,
   type AdminOrder,
   type AdminOrderDetail,
+  type AdminPrincipal,
   type AdminProduct,
   type AdminRefund,
   type AdminSku,
@@ -25,6 +34,8 @@ interface SkuRow {
   sku: AdminSku;
 }
 
+const currentAdmin = ref<AdminPrincipal | null>(null);
+const bootstrapping = ref(true);
 const activeTab = ref('products');
 const stores = ref<Store[]>([]);
 const selectedStoreId = ref('');
@@ -54,6 +65,9 @@ const selectedStore = computed(() =>
 );
 
 function showError(error: unknown, fallback: string): void {
+  if (!currentAdmin.value && !getAdminToken()) {
+    return;
+  }
   ElMessage.error(error instanceof Error ? error.message : fallback);
 }
 
@@ -723,14 +737,97 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
   }
 }
 
-onMounted(async () => {
+async function loadDashboard(): Promise<void> {
   await loadStores();
   await Promise.all([loadOrders(), loadCoupons(), loadRefunds()]);
+}
+
+function resetDashboard(): void {
+  currentAdmin.value = null;
+  stores.value = [];
+  selectedStoreId.value = '';
+  products.value = [];
+  orders.value = [];
+  coupons.value = [];
+  customers.value = [];
+  refunds.value = [];
+  detailVisible.value = false;
+  orderDetail.value = null;
+  createDialogVisible.value = false;
+  editDialogVisible.value = false;
+  stockDialogVisible.value = false;
+  createCouponDialogVisible.value = false;
+  issueDialogVisible.value = false;
+  createRefundDialogVisible.value = false;
+}
+
+function handleUnauthorized(): void {
+  if (!bootstrapping.value && !currentAdmin.value) {
+    return;
+  }
+  clearAdminToken();
+  resetDashboard();
+  bootstrapping.value = false;
+  ElMessage.warning('登录已过期，请重新登录');
+}
+
+async function bootstrap(): Promise<void> {
+  bootstrapping.value = true;
+  if (!getAdminToken()) {
+    bootstrapping.value = false;
+    return;
+  }
+  try {
+    currentAdmin.value = await adminApi.me();
+    bootstrapping.value = false;
+    await loadDashboard();
+  } catch (error) {
+    if (getAdminToken()) {
+      clearAdminToken();
+      resetDashboard();
+      bootstrapping.value = false;
+      ElMessage.error(error instanceof Error ? error.message : '恢复登录状态失败');
+    } else {
+      bootstrapping.value = false;
+    }
+  }
+}
+
+async function handleLoggedIn(result: AdminLoginResult): Promise<void> {
+  setAdminToken(result.token);
+  currentAdmin.value = result.admin;
+  await loadDashboard();
+}
+
+async function logout(): Promise<void> {
+  try {
+    await ElMessageBox.confirm('确认退出当前管理员账号吗？', '退出登录', {
+      type: 'warning',
+      confirmButtonText: '退出登录',
+      cancelButtonText: '取消',
+    });
+  } catch {
+    return;
+  }
+  clearAdminToken();
+  resetDashboard();
+  bootstrapping.value = false;
+}
+
+onMounted(() => {
+  window.addEventListener(ADMIN_UNAUTHORIZED_EVENT, handleUnauthorized);
+  void bootstrap();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener(ADMIN_UNAUTHORIZED_EVENT, handleUnauthorized);
 });
 </script>
 
 <template>
-  <el-container class="admin-layout">
+  <div v-if="bootstrapping" class="auth-loading">正在校验登录状态...</div>
+  <AdminLogin v-else-if="!currentAdmin" @logged-in="handleLoggedIn" />
+  <el-container v-else class="admin-layout">
     <el-header class="admin-header">
       <span class="admin-title">本地超市管理后台</span>
       <div class="admin-actions">
@@ -750,6 +847,13 @@ onMounted(async () => {
         <el-tag v-if="selectedStore" :type="selectedStore.isOpen ? 'success' : 'info'">
           {{ selectedStore.isOpen ? '营业中' : '休息中' }}
         </el-tag>
+        <div class="admin-user">
+          <span class="admin-user__name">{{ currentAdmin?.username }}</span>
+          <el-tag size="small" :type="currentAdmin?.role === 'ADMIN' ? 'danger' : 'info'">
+            {{ currentAdmin?.role === 'ADMIN' ? '管理员' : '员工' }}
+          </el-tag>
+          <el-button link type="primary" @click="logout">退出登录</el-button>
+        </div>
       </div>
     </el-header>
 
@@ -1421,6 +1525,15 @@ onMounted(async () => {
   background: #f5f7fa;
 }
 
+.auth-loading {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #f5f7fa;
+  color: #606266;
+  font-size: 14px;
+}
+
 .admin-header {
   display: flex;
   align-items: center;
@@ -1438,6 +1551,19 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.admin-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 12px;
+  border-left: 1px solid var(--el-border-color);
+}
+
+.admin-user__name {
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .store-select {

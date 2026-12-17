@@ -8,6 +8,20 @@ import { request } from './http';
 
 export type SaleStatus = 'ON_SALE' | 'OFF_SALE';
 
+export type AdminRole = 'ADMIN' | 'STAFF';
+
+export interface AdminPrincipal {
+  id: string;
+  username: string;
+  role: AdminRole;
+}
+
+export interface AdminLoginResult {
+  token: string;
+  admin: AdminPrincipal;
+  expiresAt: string;
+}
+
 export interface Store {
   id: string;
   name: string;
@@ -209,6 +223,16 @@ export interface AdminCustomer {
 }
 
 export const adminApi = {
+  login(username: string, password: string): Promise<AdminLoginResult> {
+    return request<AdminLoginResult>('/admin/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+      auth: false,
+    }).then((res) => res.data);
+  },
+  me(): Promise<AdminPrincipal> {
+    return request<AdminPrincipal>('/admin/auth/me').then((res) => res.data);
+  },
   listStores(): Promise<Store[]> {
     return request<Store[]>('/admin/stores').then((res) => res.data);
   },

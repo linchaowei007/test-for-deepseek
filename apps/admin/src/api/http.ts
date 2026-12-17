@@ -1,15 +1,21 @@
 import type { ApiResponse } from '@supermarket/shared';
+import { clearAdminToken, getAdminToken, notifyAdminUnauthorized } from '../auth';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
-const ADMIN_TOKEN = import.meta.env.VITE_ADMIN_TOKEN ?? 'dev-admin-token';
 
-export async function request<T>(path: string, init?: RequestInit): Promise<ApiResponse<T>> {
+export interface RequestOptions extends RequestInit {
+  auth?: boolean;
+}
+
+export async function request<T>(path: string, init?: RequestOptions): Promise<ApiResponse<T>> {
+  const { auth = true, headers, ...rest } = init ?? {};
+  const token = auth ? getAdminToken() : '';
   const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
+    ...rest,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${ADMIN_TOKEN}`,
-      ...init?.headers,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
     },
   });
 
@@ -22,6 +28,10 @@ export async function request<T>(path: string, init?: RequestInit): Promise<ApiR
       }
     } catch {
       // keep default status message when response body is not JSON
+    }
+    if (response.status === 401 && auth) {
+      clearAdminToken();
+      notifyAdminUnauthorized();
     }
     throw new Error(message);
   }
