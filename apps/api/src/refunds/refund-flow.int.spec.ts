@@ -8,7 +8,7 @@ import {
   RefundType,
   SupplementStatus,
 } from '@prisma/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -356,6 +356,36 @@ describe('Refund flow (integration)', () => {
       OrderStatus.REFUNDING,
       OrderStatus.PICKING,
     ]);
+  });
+
+  it('blocks admin fulfillment transitions while the order is refunding', async () => {
+    const order = await createPieceOrder(2);
+    await payOrder(order.id);
+    const pending = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '异步退款',
+    });
+
+    const spy = vi.spyOn(wechatPayService, 'requestRefund').mockImplementationOnce(() => {
+      throw new Error('simulated async wechat refund');
+    });
+    try {
+      await expect(refundService.approveRefund(pending.id)).rejects.toThrow(
+        'simulated async wechat refund',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.REFUNDING);
+
+    for (const target of ['PICKING', 'DELIVERING', 'COMPLETED'] as const) {
+      await expect(
+        ordersService.transitionOrderForAdmin(order.id, target),
+      ).rejects.toMatchObject({ code: 'INVALID_ORDER_STATUS' });
+    }
   });
 
   it('auto-refunds a payment callback that arrives after order cancellation', async () => {

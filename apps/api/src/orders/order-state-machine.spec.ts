@@ -51,4 +51,28 @@ describe('OrderStateMachine', () => {
       expect(OrderStateMachine.canTransition(OrderStatus.REFUNDED, status)).toBe(false);
     }
   });
+
+  it('only allows fixed fulfillment transitions for admin', () => {
+    expect(OrderStateMachine.canAdminTransition(OrderStatus.PAID, OrderStatus.PICKING)).toBe(true);
+    expect(OrderStateMachine.canAdminTransition(OrderStatus.PICKING, OrderStatus.DELIVERING)).toBe(
+      true,
+    );
+    expect(OrderStateMachine.canAdminTransition(OrderStatus.DELIVERING, OrderStatus.COMPLETED)).toBe(
+      true,
+    );
+
+    for (const target of [
+      OrderStatus.PICKING,
+      OrderStatus.DELIVERING,
+      OrderStatus.COMPLETED,
+    ]) {
+      expect(OrderStateMachine.canAdminTransition(OrderStatus.REFUNDING, target)).toBe(false);
+      expect(() => OrderStateMachine.assertAdminTransition(OrderStatus.REFUNDING, target)).toThrow(
+        AppError,
+      );
+    }
+    expect(() =>
+      OrderStateMachine.assertAdminTransition(OrderStatus.PAID, OrderStatus.COMPLETED),
+    ).toThrow(AppError);
+  });
 });

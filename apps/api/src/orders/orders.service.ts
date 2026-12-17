@@ -335,7 +335,7 @@ export class OrdersService {
         throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
       }
 
-      OrderStateMachine.assertTransition(order.status, targetStatus);
+      OrderStateMachine.assertAdminTransition(order.status, targetStatus);
 
       if (targetStatus === PrismaOrderStatus.DELIVERING) {
         const unweighedItem = await tx.orderItem.findFirst({

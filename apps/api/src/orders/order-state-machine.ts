@@ -18,6 +18,17 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   REFUNDED: [],
 };
 
+const ADMIN_FULFILLMENT_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  PENDING_PAYMENT: [],
+  PAID: [OrderStatus.PICKING],
+  PICKING: [OrderStatus.DELIVERING],
+  DELIVERING: [OrderStatus.COMPLETED],
+  COMPLETED: [],
+  CANCELLED: [],
+  REFUNDING: [],
+  REFUNDED: [],
+};
+
 export class OrderStateMachine {
   static canTransition(from: OrderStatus, to: OrderStatus): boolean {
     return ALLOWED_TRANSITIONS[from].includes(to);
@@ -31,5 +42,20 @@ export class OrderStateMachine {
         409,
       );
     }
+  }
+
+  static canAdminTransition(from: OrderStatus, to: OrderStatus): boolean {
+    return ADMIN_FULFILLMENT_TRANSITIONS[from].includes(to);
+  }
+
+  static assertAdminTransition(from: OrderStatus, to: OrderStatus): void {
+    if (!this.canAdminTransition(from, to)) {
+      throw new AppError(
+        ErrorCode.INVALID_ORDER_STATUS,
+        `管理端不允许订单从 ${from} 流转到 ${to}`,
+        409,
+      );
+    }
+    this.assertTransition(from, to);
   }
 }
