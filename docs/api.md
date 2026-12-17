@@ -342,7 +342,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - SKU 通过 `pricingMode` 区分 `PIECE`（计件）与 `WEIGHT`（称重，`priceCents` 为每 500g 单价，分）。
 - 下单按 `estimatedWeightGrams` 预估重量计价，订单项保存预估重量与预估小计；库存按 1 份预占。
 - 管理端在订单 `PICKING` 状态录入实际重量后按 `round(unitPriceCents × actualWeightGrams / 500)` 计算实际小计：
-  - 实际小计低于预估：生成 `WEIGHT_DIFFERENCE` 退差退款单，自动走退款流程（余额不足时返回 `REFUND_AMOUNT_EXCEEDED`）。
+  - 实际小计低于预估：生成 `WEIGHT_DIFFERENCE` 退差退款单，自动走退款流程；退差金额按 `min(-差价, 剩余可退金额)` 封顶（使用优惠券等导致原价高于实付时不会超过实付余额），剩余可退为 0 时跳过退款单但仍记录实称重量。
   - 实际小计高于预估：生成 `supplement_charges` 补差单（`PENDING_PAYMENT`），本地可通过 Mock 收款接口完成收款。
   - 实际小计相等：仅记录实称重量。
 - 每个称重订单项只允许录入一次实际重量，重复录入返回 `409 CONFLICT`，不会重复生成退款单或补差单。

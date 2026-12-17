@@ -604,12 +604,12 @@ export class RefundService {
     return aggregate._sum.amountCents ?? 0;
   }
 
-  private async remainingRefundableCents(
+  async remainingRefundableCents(
     tx: Prisma.TransactionClient,
     order: { id: string; totalCents: number; discountCents: number },
   ): Promise<number> {
     const committed = await this.committedRefundCents(tx, order.id);
-    return this.paidCents(order) - committed;
+    return Math.max(0, this.paidCents(order) - committed);
   }
 
   private async assertNoPendingRefund(

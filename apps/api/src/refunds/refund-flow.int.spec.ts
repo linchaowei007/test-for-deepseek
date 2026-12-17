@@ -54,6 +54,7 @@ let weightProductId = '';
 let weightSkuId = '';
 let customerId = '';
 const orderIds: string[] = [];
+const couponIds: string[] = [];
 let previousMockFlag: string | undefined;
 
 const address = {
@@ -131,7 +132,11 @@ afterAll(async () => {
     await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
   }
   if (customerId) {
+    await prisma.customerCoupon.deleteMany({ where: { customerId } });
     await prisma.customer.deleteMany({ where: { id: customerId } });
+  }
+  if (couponIds.length > 0) {
+    await prisma.coupon.deleteMany({ where: { id: { in: couponIds } } });
   }
   if (storeId) {
     await prisma.inventory.deleteMany({ where: { storeId } });
@@ -586,6 +591,62 @@ describe('Weighing settlement (integration)', () => {
 
     const delivering = await ordersService.transitionOrderForAdmin(order.id, 'DELIVERING');
     expect(delivering.status).toBe(OrderStatus.DELIVERING);
+  });
+
+  it('caps weight-difference refund to the remaining refundable amount with coupons', async () => {
+    const coupon = await couponService.createCoupon({
+      title: '称重满减测试券',
+      thresholdCents: 799,
+      discountCents: 700,
+      totalQuantity: 5,
+      validFrom: new Date(Date.now() - 60 * 60 * 1000),
+      validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
+    couponIds.push(coupon.id);
+    const customerCoupon = await couponService.issueCoupon(coupon.id, customerId);
+
+    keySeq += 1;
+    const order = await ordersService.createOrder(
+      customerId,
+      `refund-weight-coupon-${Date.now()}-${keySeq}`,
+      {
+        storeId,
+        items: [
+          { skuId: pieceSkuId, quantity: 2 },
+          { skuId: weightSkuId, quantity: 1, estimatedWeightGrams: 500 },
+        ],
+        address,
+        customerCouponId: customerCoupon.id,
+      },
+    );
+    orderIds.push(order.id);
+    expect(order.totalCents).toBe(799);
+    expect(order.discountCents).toBe(700);
+    await payOrder(order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+
+    const weightItem = order.items.find((item) => item.skuId === weightSkuId);
+    expect(weightItem).toBeTruthy();
+    const result = await weighingService.recordActualWeight(order.id, weightItem!.id, 1);
+
+    expect(result).toMatchObject({
+      estimatedSubtotalCents: 599,
+      actualSubtotalCents: 1,
+      differenceCents: -598,
+    });
+    expect(result.refund).toMatchObject({
+      type: RefundType.WEIGHT_DIFFERENCE,
+      status: RefundStatus.SUCCESS,
+      amountCents: 99,
+    });
+    expect(result.supplement).toBeNull();
+
+    const storedItem = await prisma.orderItem.findUniqueOrThrow({ where: { id: weightItem!.id } });
+    expect(storedItem.actualWeightGrams).toBe(1);
+    expect(storedItem.actualSubtotalCents).toBe(1);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.REFUNDED);
   });
 
   it('rejects weighing calls for non-weighed items and wrong order states', async () => {

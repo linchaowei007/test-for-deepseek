@@ -127,15 +127,19 @@ export class WeighingService {
         | { id: string }
         | null = null;
       if (differenceCents < 0) {
-        const refund = await this.refundService.createPendingInTransaction(tx, {
-          order,
-          orderItemId: item.id,
-          type: RefundType.WEIGHT_DIFFERENCE,
-          amountCents: -differenceCents,
-          reason: `称重差异退差：预估 ${estimatedWeightGrams}g，实称 ${actualWeightGrams}g`,
-          fromStatus: order.status,
-        });
-        pendingRefund = { id: refund.id };
+        const remainingRefundable = await this.refundService.remainingRefundableCents(tx, order);
+        const refundAmountCents = Math.min(-differenceCents, remainingRefundable);
+        if (refundAmountCents > 0) {
+          const refund = await this.refundService.createPendingInTransaction(tx, {
+            order,
+            orderItemId: item.id,
+            type: RefundType.WEIGHT_DIFFERENCE,
+            amountCents: refundAmountCents,
+            reason: `称重差异退差：预估 ${estimatedWeightGrams}g，实称 ${actualWeightGrams}g`,
+            fromStatus: order.status,
+          });
+          pendingRefund = { id: refund.id };
+        }
       }
 
       let supplement: SupplementChargeView | null = null;
