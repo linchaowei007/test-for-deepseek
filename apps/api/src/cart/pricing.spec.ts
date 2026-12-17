@@ -3,8 +3,27 @@ import { AppError } from '@supermarket/shared';
 import { buildQuoteLines, normalizeItems, type PricedSku } from './pricing';
 
 const skus: PricedSku[] = [
-  { id: 'sku-a', name: '550ml/瓶', priceCents: 200, productName: '农夫山泉 550ml' },
-  { id: 'sku-b', name: '盒装 250g', priceCents: 1990, productName: '本地草莓' },
+  {
+    id: 'sku-a',
+    name: '550ml/瓶',
+    priceCents: 200,
+    pricingMode: 'PIECE',
+    productName: '农夫山泉 550ml',
+  },
+  {
+    id: 'sku-b',
+    name: '盒装 250g',
+    priceCents: 1990,
+    pricingMode: 'PIECE',
+    productName: '本地草莓',
+  },
+  {
+    id: 'sku-w',
+    name: '散装称重',
+    priceCents: 599,
+    pricingMode: 'WEIGHT',
+    productName: '红富士苹果',
+  },
 ];
 
 describe('normalizeItems', () => {
@@ -36,6 +55,8 @@ describe('buildQuoteLines', () => {
         productName: '农夫山泉 550ml',
         skuName: '550ml/瓶',
         unitPriceCents: 200,
+        pricingMode: 'PIECE',
+        estimatedWeightGrams: null,
         quantity: 4,
         subtotalCents: 800,
       },
@@ -44,12 +65,56 @@ describe('buildQuoteLines', () => {
         productName: '本地草莓',
         skuName: '盒装 250g',
         unitPriceCents: 1990,
+        pricingMode: 'PIECE',
+        estimatedWeightGrams: null,
         quantity: 2,
         subtotalCents: 3980,
       },
     ]);
     expect(result.totalCents).toBe(4780);
     expect(Number.isInteger(result.totalCents)).toBe(true);
+  });
+
+  it('prices weighed skus by estimated grams with integer cents', () => {
+    const result = buildQuoteLines(skus, [
+      { skuId: 'sku-w', quantity: 1, estimatedWeightGrams: 650 },
+      { skuId: 'sku-a', quantity: 1 },
+    ]);
+
+    expect(result.lines).toEqual([
+      {
+        skuId: 'sku-a',
+        productName: '农夫山泉 550ml',
+        skuName: '550ml/瓶',
+        unitPriceCents: 200,
+        pricingMode: 'PIECE',
+        estimatedWeightGrams: null,
+        quantity: 1,
+        subtotalCents: 200,
+      },
+      {
+        skuId: 'sku-w',
+        productName: '红富士苹果',
+        skuName: '散装称重',
+        unitPriceCents: 599,
+        pricingMode: 'WEIGHT',
+        estimatedWeightGrams: 650,
+        quantity: 1,
+        subtotalCents: 779,
+      },
+    ]);
+    expect(result.totalCents).toBe(979);
+    expect(result.lines.every((line) => Number.isInteger(line.subtotalCents))).toBe(true);
+  });
+
+  it('rejects weighed skus without estimated weight or with quantity above one', () => {
+    expect(() => buildQuoteLines(skus, [{ skuId: 'sku-w', quantity: 1 }])).toThrowError(AppError);
+    expect(() =>
+      buildQuoteLines(skus, [{ skuId: 'sku-w', quantity: 2, estimatedWeightGrams: 500 }]),
+    ).toThrowError(AppError);
+    expect(() =>
+      buildQuoteLines(skus, [{ skuId: 'sku-a', quantity: 1, estimatedWeightGrams: 500 }]),
+    ).toThrowError(AppError);
   });
 
   it('rejects skus that are missing or not on sale', () => {
@@ -68,6 +133,7 @@ describe('buildQuoteLines', () => {
       id: 'sku-huge',
       name: '超大额商品',
       priceCents: Number.MAX_SAFE_INTEGER,
+      pricingMode: 'PIECE',
       productName: '测试商品',
     };
     try {

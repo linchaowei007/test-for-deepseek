@@ -46,6 +46,7 @@ export class PricingService {
         id: true,
         name: true,
         priceCents: true,
+        pricingMode: true,
         product: { select: { name: true } },
       },
     });
@@ -54,6 +55,7 @@ export class PricingService {
       id: sku.id,
       name: sku.name,
       priceCents: sku.priceCents,
+      pricingMode: sku.pricingMode,
       productName: sku.product.name,
     }));
 

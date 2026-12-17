@@ -118,7 +118,9 @@ export default function OrdersPage() {
                 <View style={{ flex: 1 }}>
                   <View className='subtitle'>{item.productName}</View>
                   <View className='muted'>
-                    {item.skuName} × {item.quantity}
+                    {item.pricingMode === 'WEIGHT'
+                      ? `约 ${item.estimatedWeightGrams}g`
+                      : `${item.skuName} × ${item.quantity}`}
                   </View>
                 </View>
                 <View className='subtitle'>{formatPrice(item.subtotalCents)}</View>
@@ -137,6 +139,9 @@ export default function OrdersPage() {
                 {formatPrice(order.totalCents - order.discountCents)}
               </Text>
             </View>
+            {pending ? (
+              <View className='muted'>支付截止：{formatDateTime(order.payExpireAt)}</View>
+            ) : null}
             <View className='btn-row'>
               {pending ? (
                 <>

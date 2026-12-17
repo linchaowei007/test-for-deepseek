@@ -23,3 +23,40 @@
   background: #16a34a;
   flex-shrink: 0;
 }
+
+.deadline {
+  margin-top: 12rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 12rpx;
+  background: #fff4e5;
+  color: #b45d00;
+  font-size: 24rpx;
+  line-height: 1.5;
+}
+
+.deadline--expired {
+  background: #fdeceb;
+  color: #c62828;
+}
+
+.refund-field {
+  margin-bottom: 16rpx;
+}
+
+.refund-status {
+  flex-shrink: 0;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.refund-status--success {
+  color: #16824a;
+}
+
+.refund-status--pending {
+  color: #b45d00;
+}
+
+.refund-status--failed {
+  color: #c62828;
+}

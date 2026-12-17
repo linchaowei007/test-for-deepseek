@@ -1,12 +1,39 @@
-import { Text, View } from '@tarojs/components';
+import { Input, Text, View } from '@tarojs/components';
 import Taro, { useLoad, useRouter } from '@tarojs/taro';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
 import { getErrorMessage } from '../../api/http';
-import { cancelOrder, getOrder, mockPay } from '../../api/shop';
+import { cancelOrder, getOrder, mockPay, requestOrderRefund } from '../../api/shop';
 import type { OrderDetail } from '../../api/types';
-import { formatDateTime, orderStatusLabel } from '../../utils/format';
+import {
+  centsToYuanInput,
+  formatCountdown,
+  formatDateTime,
+  orderStatusLabel,
+  parseYuanToCents,
+} from '../../utils/format';
 import './index.scss';
+
+const REFUND_TYPE_LABELS: Record<string, string> = {
+  CUSTOMER_CANCEL: '取消退款',
+  AFTER_SALE: '售后退款',
+  WEIGHT_DIFFERENCE: '称重退差',
+  LATE_PAYMENT: '取消后到账退款',
+};
+
+const REFUND_STATUS_LABELS: Record<string, string> = {
+  PENDING: '待审核',
+  SUCCESS: '退款成功',
+  FAILED: '退款失败',
+};
+
+function refundRemainingCents(order: OrderDetail): number {
+  const paid = order.totalCents - order.discountCents;
+  const committed = order.refundOrders
+    .filter((refund) => refund.status === 'PENDING' || refund.status === 'SUCCESS')
+    .reduce((sum, refund) => sum + refund.amountCents, 0);
+  return Math.max(0, paid - committed);
+}
 
 export default function OrderDetailPage() {
   const router = useRouter();
@@ -15,12 +42,20 @@ export default function OrderDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [acting, setActing] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [refundAmountYuan, setRefundAmountYuan] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+
+  function applyLoadedOrder(next: OrderDetail): void {
+    setOrder(next);
+    setRefundAmountYuan(centsToYuanInput(refundRemainingCents(next)));
+  }
 
   async function load(): Promise<void> {
     setLoading(true);
     setError('');
     try {
-      setOrder(await getOrder(orderId));
+      applyLoadedOrder(await getOrder(orderId));
     } catch (err) {
       setError(getErrorMessage(err, '加载订单详情失败'));
     } finally {
@@ -31,6 +66,15 @@ export default function OrderDetailPage() {
   useLoad(() => {
     void load();
   });
+
+  useEffect(() => {
+    if (!order || order.status !== 'PENDING_PAYMENT') {
+      return;
+    }
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [order?.id, order?.status]);
 
   async function pay(): Promise<void> {
     if (!order || acting) {
@@ -73,7 +117,85 @@ export default function OrderDetailPage() {
     }
   }
 
+  async function cancelAndRefund(): Promise<void> {
+    if (!order || acting) {
+      return;
+    }
+    const remaining = refundRemainingCents(order);
+    const modal = await Taro.showModal({
+      title: '取消并退款',
+      content: `确认取消订单并全额退款 ${formatPrice(remaining)} 吗？退款将原路退回。`,
+      confirmText: '确认退款',
+      cancelText: '再想想',
+    });
+    if (!modal.confirm) {
+      return;
+    }
+    setActing(true);
+    try {
+      await requestOrderRefund(order.id, {
+        cancelAndRefund: true,
+        reason: refundReason.trim() || undefined,
+      });
+      await Taro.showToast({ title: '退款成功', icon: 'success' });
+      await load();
+    } catch (err) {
+      void Taro.showToast({ title: getErrorMessage(err, '退款失败'), icon: 'none' });
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function applyAfterSale(): Promise<void> {
+    if (!order || acting) {
+      return;
+    }
+    const amountCents = parseYuanToCents(refundAmountYuan);
+    if (amountCents == null) {
+      void Taro.showToast({ title: '请输入正确的退款金额', icon: 'none' });
+      return;
+    }
+    const remaining = refundRemainingCents(order);
+    if (amountCents > remaining) {
+      void Taro.showToast({
+        title: `最多可退 ${formatPrice(remaining)}`,
+        icon: 'none',
+      });
+      return;
+    }
+    if (!refundReason.trim()) {
+      void Taro.showToast({ title: '请填写售后原因', icon: 'none' });
+      return;
+    }
+    setActing(true);
+    try {
+      await requestOrderRefund(order.id, {
+        amountCents,
+        reason: refundReason.trim(),
+      });
+      await Taro.showToast({ title: '申请已提交，等待审核', icon: 'success' });
+      await load();
+    } catch (err) {
+      void Taro.showToast({ title: getErrorMessage(err, '提交售后失败'), icon: 'none' });
+    } finally {
+      setActing(false);
+    }
+  }
+
   const pending = order?.status === 'PENDING_PAYMENT';
+  const payRemainingMs = order && pending ? new Date(order.payExpireAt).getTime() - nowMs : 0;
+  const remainingRefundCents = order ? refundRemainingCents(order) : 0;
+  const hasPendingRefund = order?.refundOrders.some((refund) => refund.status === 'PENDING') ?? false;
+  const canCancelAndRefund =
+    order?.status === 'PAID' && remainingRefundCents > 0 && !hasPendingRefund;
+  const canApplyAfterSale =
+    Boolean(order) &&
+    ['PICKING', 'DELIVERING', 'COMPLETED'].includes(order!.status) &&
+    remainingRefundCents > 0 &&
+    !hasPendingRefund;
+  const canSeeRefundActions = order
+    ? ['PAID', 'PICKING', 'DELIVERING', 'COMPLETED'].includes(order.status)
+    : false;
 
   return (
     <View className='page'>
@@ -103,6 +225,15 @@ export default function OrderDetailPage() {
             <View className='divider' />
             <View className='muted'>订单号：{order.orderNo}</View>
             <View className='muted'>下单时间：{formatDateTime(order.createdAt)}</View>
+            {pending ? (
+              <View
+                className={`deadline ${payRemainingMs <= 0 ? 'deadline--expired' : ''}`}
+              >
+                {payRemainingMs > 0
+                  ? `剩余支付时间 ${formatCountdown(payRemainingMs)} · 支付截止 ${formatDateTime(order.payExpireAt)}`
+                  : `已超过支付截止时间 ${formatDateTime(order.payExpireAt)}，订单即将自动取消`}
+              </View>
+            ) : null}
             {order.paidAt ? (
               <View className='muted'>支付时间：{formatDateTime(order.paidAt)}</View>
             ) : null}
@@ -157,9 +288,25 @@ export default function OrderDetailPage() {
               <View key={item.id ?? `${item.productName}-${index}`} className='detail-line'>
                 <View style={{ flex: 1 }}>
                   <View>{item.productName}</View>
-                  <View className='muted'>
-                    {item.skuName} × {item.quantity}
-                  </View>
+                  {item.pricingMode === 'WEIGHT' ? (
+                    <>
+                      <View className='muted'>
+                        预估 {item.estimatedWeightGrams}g · {formatPrice(item.unitPriceCents)}/500g
+                      </View>
+                      {item.actualWeightGrams != null ? (
+                        <View className='muted'>
+                          实称 {item.actualWeightGrams}g · 结算{' '}
+                          {formatPrice(item.actualSubtotalCents ?? item.subtotalCents)}
+                        </View>
+                      ) : (
+                        <View className='muted'>出库时按实际称重多退少补</View>
+                      )}
+                    </>
+                  ) : (
+                    <View className='muted'>
+                      {item.skuName} × {item.quantity}
+                    </View>
+                  )}
                 </View>
                 <Text>{formatPrice(item.subtotalCents)}</Text>
               </View>
@@ -185,6 +332,121 @@ export default function OrderDetailPage() {
               </Text>
             </View>
           </View>
+
+          {canSeeRefundActions ? (
+            <View className='card'>
+              <View className='subtitle' style={{ marginBottom: '12rpx' }}>
+                售后与退款
+              </View>
+              {hasPendingRefund ? (
+                <View className='muted'>已提交退款申请，等待管理端审核。</View>
+              ) : remainingRefundCents <= 0 ? (
+                <View className='muted'>订单已无可退金额。</View>
+              ) : canCancelAndRefund ? (
+                <>
+                  <View className='muted' style={{ marginBottom: '12rpx' }}>
+                    订单已支付且尚未拣货，可直接取消并全额退款{' '}
+                    {formatPrice(remainingRefundCents)}。
+                  </View>
+                  <Input
+                    className='input'
+                    value={refundReason}
+                    maxlength={200}
+                    placeholder='取消原因（可选）'
+                    onInput={(event) => setRefundReason(event.detail.value)}
+                  />
+                  <View
+                    className={`btn btn--danger ${acting ? 'btn--disabled' : ''}`}
+                    style={{ marginTop: '20rpx' }}
+                    onClick={() => void cancelAndRefund()}
+                  >
+                    <Text>{acting ? '处理中...' : `取消并退款 ${formatPrice(remainingRefundCents)}`}</Text>
+                  </View>
+                </>
+              ) : canApplyAfterSale ? (
+                <>
+                  <View className='muted' style={{ marginBottom: '12rpx' }}>
+                    最多可退 {formatPrice(remainingRefundCents)}，提交后由管理端审核。
+                  </View>
+                  <View className='refund-field'>
+                    <Text className='muted'>退款金额（元）</Text>
+                    <Input
+                      className='input'
+                      type='digit'
+                      value={refundAmountYuan}
+                      maxlength={10}
+                      placeholder='例如 5.00'
+                      onInput={(event) => setRefundAmountYuan(event.detail.value)}
+                    />
+                  </View>
+                  <View className='refund-field'>
+                    <Text className='muted'>售后原因</Text>
+                    <Input
+                      className='input'
+                      value={refundReason}
+                      maxlength={200}
+                      placeholder='请描述售后原因'
+                      onInput={(event) => setRefundReason(event.detail.value)}
+                    />
+                  </View>
+                  <View
+                    className={`btn ${acting ? 'btn--disabled' : ''}`}
+                    style={{ marginTop: '20rpx' }}
+                    onClick={() => void applyAfterSale()}
+                  >
+                    <Text>{acting ? '提交中...' : '提交售后申请'}</Text>
+                  </View>
+                </>
+              ) : null}
+            </View>
+          ) : null}
+
+          {order.supplements.length > 0 ? (
+            <View className='card'>
+              <View className='subtitle' style={{ marginBottom: '12rpx' }}>
+                称重补差
+              </View>
+              {order.supplements.map((supplement) => (
+                <View key={supplement.id} className='detail-line'>
+                  <View style={{ flex: 1 }}>
+                    <View>补差单号：{supplement.chargeNo}</View>
+                    <View className='muted'>
+                      {supplement.status === 'PAID'
+                        ? `已收款 ${formatDateTime(supplement.paidAt)}`
+                        : '待收款，工作人员将联系您补收差价'}
+                    </View>
+                  </View>
+                  <Text className='price'>{formatPrice(supplement.amountCents)}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {order.refundOrders.length > 0 ? (
+            <View className='card'>
+              <View className='subtitle' style={{ marginBottom: '12rpx' }}>
+                退款记录
+              </View>
+              {order.refundOrders.map((refund) => (
+                <View key={refund.id} className='detail-line'>
+                  <View style={{ flex: 1 }}>
+                    <View>
+                      {REFUND_TYPE_LABELS[refund.type] ?? refund.type} ·{' '}
+                      {formatPrice(refund.amountCents)}
+                    </View>
+                    <View className='muted'>
+                      {REFUND_STATUS_LABELS[refund.status] ?? refund.status} ·{' '}
+                      {formatDateTime(refund.createdAt)}
+                    </View>
+                    {refund.reason ? <View className='muted'>{refund.reason}</View> : null}
+                  </View>
+                  <Text className={`refund-status refund-status--${refund.status.toLowerCase()}`}>
+                    {REFUND_STATUS_LABELS[refund.status] ?? refund.status}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
 
           <View className='card'>
             <View className='subtitle' style={{ marginBottom: '12rpx' }}>

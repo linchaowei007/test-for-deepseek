@@ -2,11 +2,13 @@ import { request } from './http';
 import type {
   AvailableCoupon,
   CreateOrderPayload,
+  CustomerRefundPayload,
   MyCoupon,
   OrderDetail,
   OrderSummary,
   PayResult,
   QuoteResponse,
+  RefundRecord,
   StoreInfo,
   StorefrontResponse,
 } from './types';
@@ -43,7 +45,7 @@ export async function getStorefront(storeId: string): Promise<StorefrontResponse
 
 export async function quoteCart(
   storeId: string,
-  items: Array<{ skuId: string; quantity: number }>,
+  items: Array<{ skuId: string; quantity: number; estimatedWeightGrams?: number }>,
   customerCouponId?: string,
 ): Promise<QuoteResponse> {
   return request<QuoteResponse>('/cart/quote', {
@@ -74,6 +76,16 @@ export async function getOrder(orderId: string): Promise<OrderDetail> {
 export async function cancelOrder(orderId: string): Promise<OrderDetail> {
   return request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/cancel`, {
     method: 'POST',
+  });
+}
+
+export async function requestOrderRefund(
+  orderId: string,
+  payload: CustomerRefundPayload,
+): Promise<RefundRecord> {
+  return request<RefundRecord>(`/orders/${encodeURIComponent(orderId)}/refunds`, {
+    method: 'POST',
+    data: payload,
   });
 }
 

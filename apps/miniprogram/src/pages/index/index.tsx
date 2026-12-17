@@ -52,12 +52,17 @@ export default function Index() {
       void Taro.showToast({ title: '该规格已售罄', icon: 'none' });
       return;
     }
+    if (sku.pricingMode === 'WEIGHT') {
+      openProduct(product.id);
+      return;
+    }
     addToCart(
       {
         skuId: sku.id,
         productName: product.name,
         skuName: sku.name,
         unitPriceCents: sku.priceCents,
+        pricingMode: sku.pricingMode,
       },
       1,
     );
@@ -136,7 +141,12 @@ export default function Index() {
                   <View key={sku.id} className='sku-row'>
                     <View>
                       <View className='sku-row__name'>{sku.name}</View>
-                      <View className='sku-row__price'>{formatPrice(sku.priceCents)}</View>
+                      <View className='sku-row__price'>
+                        {formatPrice(sku.priceCents)}
+                        {sku.pricingMode === 'WEIGHT' ? (
+                          <Text className='muted'>/500g（称重）</Text>
+                        ) : null}
+                      </View>
                       <View className='muted'>
                         {sku.availableStock > 0 ? `库存 ${sku.availableStock}` : '已售罄'}
                       </View>
@@ -148,7 +158,7 @@ export default function Index() {
                         handleAdd(product, sku);
                       }}
                     >
-                      <Text>加入购物车</Text>
+                      <Text>{sku.pricingMode === 'WEIGHT' ? '选重量' : '加入购物车'}</Text>
                     </View>
                   </View>
                 ))}

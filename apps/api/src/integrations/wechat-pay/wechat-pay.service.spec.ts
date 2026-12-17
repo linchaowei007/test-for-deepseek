@@ -37,4 +37,26 @@ describe('WechatPayService (mock)', () => {
 
     expect(service.verifyCallbackSignature(payload, signature)).toBe(false);
   });
+
+  it('signs and verifies mock refund callbacks', () => {
+    process.env.WECHAT_PAY_MOCK = 'true';
+    const service = new WechatPayService();
+    const { payload: refundPayload, signature } = service.requestRefund({
+      refundNo: 'RF202612170001',
+      amountCents: 150,
+      reason: '测试退款',
+    });
+
+    expect(refundPayload).toEqual({
+      refundNo: 'RF202612170001',
+      providerRefundNo: 'mock-refund-RF202612170001',
+      amountCents: 150,
+      status: 'SUCCESS',
+    });
+    expect(service.verifyRefundCallbackSignature(refundPayload, signature)).toBe(true);
+    expect(
+      service.verifyRefundCallbackSignature({ ...refundPayload, amountCents: 151 }, signature),
+    ).toBe(false);
+    expect(service.verifyRefundCallbackSignature(refundPayload, undefined)).toBe(false);
+  });
 });

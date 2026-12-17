@@ -1,4 +1,11 @@
-import type { CustomerCouponStatus, OrderStatus } from '@supermarket/shared';
+import type {
+  CustomerCouponStatus,
+  OrderStatus,
+  PricingMode,
+  RefundStatus,
+  RefundType,
+  SupplementStatus,
+} from '@supermarket/shared';
 
 export interface StoreInfo {
   id: string;
@@ -14,6 +21,7 @@ export interface StorefrontSku {
   id: string;
   name: string;
   priceCents: number;
+  pricingMode: PricingMode;
   availableStock: number;
 }
 
@@ -34,6 +42,8 @@ export interface QuoteLine {
   productName: string;
   skuName: string;
   unitPriceCents: number;
+  pricingMode: PricingMode;
+  estimatedWeightGrams: number | null;
   quantity: number;
   subtotalCents: number;
 }
@@ -64,6 +74,10 @@ export interface OrderItem {
   unitPriceCents: number;
   quantity: number;
   subtotalCents: number;
+  pricingMode?: PricingMode;
+  estimatedWeightGrams?: number | null;
+  actualWeightGrams?: number | null;
+  actualSubtotalCents?: number | null;
 }
 
 export interface OrderStatusLog {
@@ -83,6 +97,36 @@ export interface PaymentRecord {
   createdAt: string;
 }
 
+export interface RefundRecord {
+  id: string;
+  refundNo: string;
+  orderId: string;
+  orderItemId: string | null;
+  customerId: string;
+  type: RefundType;
+  status: RefundStatus;
+  amountCents: number;
+  reason: string | null;
+  fromStatus: OrderStatus;
+  providerRefundNo: string | null;
+  createdAt: string;
+  updatedAt: string;
+  processedAt: string | null;
+}
+
+export interface SupplementCharge {
+  id: string;
+  chargeNo: string;
+  orderId: string;
+  orderItemId: string;
+  customerId: string;
+  amountCents: number;
+  status: SupplementStatus;
+  providerTransactionId: string | null;
+  createdAt: string;
+  paidAt: string | null;
+}
+
 export interface OrderSummary {
   id: string;
   orderNo: string;
@@ -92,6 +136,7 @@ export interface OrderSummary {
   customerCouponId?: string | null;
   couponTitle?: string | null;
   createdAt: string;
+  payExpireAt: string;
   items: OrderItem[];
 }
 
@@ -110,11 +155,13 @@ export interface OrderDetail extends OrderSummary {
   couponDiscountCents: number | null;
   statusLogs: OrderStatusLog[];
   payments: PaymentRecord[];
+  refundOrders: RefundRecord[];
+  supplements: SupplementCharge[];
 }
 
 export interface CreateOrderPayload {
   storeId: string;
-  items: Array<{ skuId: string; quantity: number }>;
+  items: Array<{ skuId: string; quantity: number; estimatedWeightGrams?: number }>;
   address: {
     receiverName: string;
     receiverPhone: string;
@@ -124,6 +171,12 @@ export interface CreateOrderPayload {
   };
   remark?: string;
   customerCouponId?: string;
+}
+
+export interface CustomerRefundPayload {
+  cancelAndRefund?: boolean;
+  amountCents?: number;
+  reason?: string;
 }
 
 export interface AvailableCoupon {
@@ -162,4 +215,5 @@ export interface PayResult {
   status: OrderStatus;
   transactionId: string;
   idempotent: boolean;
+  autoRefundNo?: string;
 }

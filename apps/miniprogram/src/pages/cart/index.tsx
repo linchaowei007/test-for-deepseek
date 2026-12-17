@@ -1,7 +1,7 @@
 import { Text, View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useRef, useState } from 'react';
-import { formatPrice } from '@supermarket/shared';
+import { calculateWeightPriceCents, formatPrice } from '@supermarket/shared';
 import { getErrorMessage } from '../../api/http';
 import { getDefaultStoreId, quoteCart } from '../../api/shop';
 import type { QuoteResponse } from '../../api/types';
@@ -18,8 +18,24 @@ interface DisplayLine {
   productName: string;
   skuName: string;
   unitPriceCents: number;
+  pricingMode: 'PIECE' | 'WEIGHT';
+  estimatedWeightGrams: number | null;
   quantity: number;
   subtotalCents: number;
+}
+
+function toQuoteItem(item: CartItem): {
+  skuId: string;
+  quantity: number;
+  estimatedWeightGrams?: number;
+} {
+  return item.pricingMode === 'WEIGHT' && item.estimatedWeightGrams
+    ? {
+        skuId: item.skuId,
+        quantity: 1,
+        estimatedWeightGrams: item.estimatedWeightGrams,
+      }
+    : { skuId: item.skuId, quantity: item.quantity };
 }
 
 export default function CartPage() {
@@ -42,10 +58,7 @@ export default function CartPage() {
     setError('');
     try {
       const storeId = await getDefaultStoreId();
-      const result = await quoteCart(
-        storeId,
-        cartItems.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
-      );
+      const result = await quoteCart(storeId, cartItems.map(toQuoteItem));
       if (requestSeq.current === seq) {
         setQuote(result);
       }
@@ -83,16 +96,26 @@ export default function CartPage() {
 
   const lines: DisplayLine[] =
     quote?.lines ??
-    items.map((item) => ({
-      skuId: item.skuId,
-      productName: item.productName,
-      skuName: item.skuName,
-      unitPriceCents: item.unitPriceCents,
-      quantity: item.quantity,
-      subtotalCents: item.unitPriceCents * item.quantity,
-    }));
+    items.map((item) => {
+      const pricingMode = item.pricingMode ?? 'PIECE';
+      const estimatedWeightGrams =
+        pricingMode === 'WEIGHT' ? (item.estimatedWeightGrams ?? 500) : null;
+      return {
+        skuId: item.skuId,
+        productName: item.productName,
+        skuName: item.skuName,
+        unitPriceCents: item.unitPriceCents,
+        pricingMode,
+        estimatedWeightGrams,
+        quantity: item.quantity,
+        subtotalCents:
+          pricingMode === 'WEIGHT'
+            ? calculateWeightPriceCents(item.unitPriceCents, estimatedWeightGrams ?? 500)
+            : item.unitPriceCents * item.quantity,
+      };
+    });
 
-  const localTotal = items.reduce((sum, item) => sum + item.unitPriceCents * item.quantity, 0);
+  const localTotal = lines.reduce((sum, line) => sum + line.subtotalCents, 0);
   const totalCents = quote?.totalCents ?? localTotal;
   const canCheckout = Boolean(quote && quote.lines.length > 0 && !error && !loading);
 
@@ -145,22 +168,31 @@ export default function CartPage() {
                 </Text>
               </View>
               <View className='row-between' style={{ marginTop: '20rpx' }}>
-                <View className='price'>{formatPrice(line.unitPriceCents)}</View>
-                <View className='quantity'>
-                  <View
-                    className='quantity__btn'
-                    onClick={() => changeQuantity(line.skuId, line.quantity - 1)}
-                  >
-                    <Text>-</Text>
-                  </View>
-                  <Text className='quantity__value'>{line.quantity}</Text>
-                  <View
-                    className='quantity__btn'
-                    onClick={() => changeQuantity(line.skuId, line.quantity + 1)}
-                  >
-                    <Text>+</Text>
-                  </View>
+                <View className='price'>
+                  {formatPrice(line.unitPriceCents)}
+                  {line.pricingMode === 'WEIGHT' ? (
+                    <Text className='muted'>/500g</Text>
+                  ) : null}
                 </View>
+                {line.pricingMode === 'WEIGHT' ? (
+                  <Text className='muted'>约 {line.estimatedWeightGrams}g</Text>
+                ) : (
+                  <View className='quantity'>
+                    <View
+                      className='quantity__btn'
+                      onClick={() => changeQuantity(line.skuId, line.quantity - 1)}
+                    >
+                      <Text>-</Text>
+                    </View>
+                    <Text className='quantity__value'>{line.quantity}</Text>
+                    <View
+                      className='quantity__btn'
+                      onClick={() => changeQuantity(line.skuId, line.quantity + 1)}
+                    >
+                      <Text>+</Text>
+                    </View>
+                  </View>
+                )}
               </View>
               <View className='row-between' style={{ marginTop: '12rpx' }}>
                 <Text className='muted'>小计</Text>

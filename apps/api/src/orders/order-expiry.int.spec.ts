@@ -10,6 +10,7 @@ import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service'
 import { PaymentsService } from '../payments/payments.service';
 import { OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RefundService } from '../refunds/refunds.service';
 import { OrderExpiryService } from './order-expiry.service';
 
 for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../../.env')]) {
@@ -31,7 +32,13 @@ const ordersService = new OrdersService(
   couponService,
 );
 const wechatPayService = new WechatPayService();
-const paymentsService = new PaymentsService(prismaService, wechatPayService, couponService);
+const refundService = new RefundService(prismaService, wechatPayService);
+const paymentsService = new PaymentsService(
+  prismaService,
+  wechatPayService,
+  couponService,
+  refundService,
+);
 const expiryService = new OrderExpiryService(prismaService, ordersService);
 
 let storeId = '';

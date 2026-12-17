@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const quoteItemSchema = z.strictObject({
   skuId: z.string().min(1),
   quantity: z.number().int().min(1).max(999),
+  estimatedWeightGrams: z.number().int().min(1).max(100_000).optional(),
 });
 
 export const quoteSchema = z.strictObject({

@@ -9,6 +9,7 @@ import { InventoryModule } from './inventory/inventory.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { RefundsModule } from './refunds/refunds.module';
 import { StoresModule } from './stores/stores.module';
 
 @Module({
@@ -22,6 +23,7 @@ import { StoresModule } from './stores/stores.module';
     CouponsModule,
     CustomersModule,
     OrdersModule,
+    RefundsModule,
     PaymentsModule,
   ],
   controllers: [HealthController],

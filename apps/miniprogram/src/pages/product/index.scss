@@ -45,3 +45,15 @@
   color: #d9382f;
   font-weight: 600;
 }
+
+.weight-input-row {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.weight-input {
+  width: 180rpx;
+  margin-top: 0;
+  text-align: center;
+}

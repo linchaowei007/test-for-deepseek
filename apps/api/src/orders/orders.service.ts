@@ -1,4 +1,4 @@
-import { OrderStatus as PrismaOrderStatus, Prisma } from '@prisma/client';
+import { OrderStatus as PrismaOrderStatus, PricingMode, Prisma } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode, type OrderStatus } from '@supermarket/shared';
 import { normalizeItems } from '../cart/pricing';
@@ -22,6 +22,8 @@ const orderDetailInclude = {
   items: { orderBy: { createdAt: 'asc' as const } },
   statusLogs: { orderBy: { createdAt: 'asc' as const } },
   payments: { orderBy: { createdAt: 'asc' as const } },
+  refundOrders: { orderBy: { createdAt: 'asc' as const } },
+  supplements: { orderBy: { createdAt: 'asc' as const } },
 } satisfies Prisma.OrderInclude;
 
 type OrderDetail = Prisma.OrderGetPayload<{ include: typeof orderDetailInclude }>;
@@ -116,6 +118,8 @@ export class OrdersService {
                 productName: line.productName,
                 skuName: line.skuName,
                 unitPriceCents: line.unitPriceCents,
+                pricingMode: line.pricingMode,
+                estimatedWeightGrams: line.estimatedWeightGrams,
                 quantity: line.quantity,
                 subtotalCents: line.subtotalCents,
               })),
@@ -332,6 +336,34 @@ export class OrdersService {
       }
 
       OrderStateMachine.assertTransition(order.status, targetStatus);
+
+      if (targetStatus === PrismaOrderStatus.DELIVERING) {
+        const unweighedItem = await tx.orderItem.findFirst({
+          where: {
+            orderId: order.id,
+            pricingMode: PricingMode.WEIGHT,
+            actualWeightGrams: null,
+          },
+          select: { id: true },
+        });
+        if (unweighedItem) {
+          throw new AppError(
+            ErrorCode.INVALID_WEIGHT_RECORD,
+            '称重商品尚未录入实际重量，无法出库配送',
+            409,
+          );
+        }
+        const pendingSupplement = await tx.supplementCharge.count({
+          where: { orderId: order.id, status: 'PENDING_PAYMENT' },
+        });
+        if (pendingSupplement > 0) {
+          throw new AppError(
+            ErrorCode.INVALID_WEIGHT_RECORD,
+            '存在未收取的称重补差，请先完成收款',
+            409,
+          );
+        }
+      }
 
       const updated = await tx.order.updateMany({
         where: { id: order.id, status: order.status },

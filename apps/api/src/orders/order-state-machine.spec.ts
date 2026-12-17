@@ -15,6 +15,10 @@ describe('OrderStateMachine', () => {
     [OrderStatus.DELIVERING, OrderStatus.REFUNDING],
     [OrderStatus.COMPLETED, OrderStatus.REFUNDING],
     [OrderStatus.REFUNDING, OrderStatus.REFUNDED],
+    [OrderStatus.REFUNDING, OrderStatus.PAID],
+    [OrderStatus.REFUNDING, OrderStatus.PICKING],
+    [OrderStatus.REFUNDING, OrderStatus.DELIVERING],
+    [OrderStatus.REFUNDING, OrderStatus.COMPLETED],
   ])('allows %s -> %s', (from, to) => {
     expect(OrderStateMachine.canTransition(from, to)).toBe(true);
     expect(() => OrderStateMachine.assertTransition(from, to)).not.toThrow();
@@ -22,10 +26,13 @@ describe('OrderStateMachine', () => {
 
   it.each([
     [OrderStatus.PENDING_PAYMENT, OrderStatus.PICKING],
+    [OrderStatus.PENDING_PAYMENT, OrderStatus.REFUNDING],
     [OrderStatus.PENDING_PAYMENT, OrderStatus.COMPLETED],
+    [OrderStatus.CANCELLED, OrderStatus.REFUNDING],
     [OrderStatus.PAID, OrderStatus.CANCELLED],
     [OrderStatus.CANCELLED, OrderStatus.PAID],
     [OrderStatus.REFUNDED, OrderStatus.PAID],
+    [OrderStatus.REFUNDING, OrderStatus.CANCELLED],
     [OrderStatus.COMPLETED, OrderStatus.CANCELLED],
   ])('rejects %s -> %s', (from, to) => {
     expect(OrderStateMachine.canTransition(from, to)).toBe(false);

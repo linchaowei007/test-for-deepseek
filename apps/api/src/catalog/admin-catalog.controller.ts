@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { SkuStatus } from '@prisma/client';
+import { PricingMode, SkuStatus } from '@prisma/client';
 import { z } from 'zod';
 import { AdminAuthGuard } from '../auth/admin-auth.guard';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
@@ -20,6 +20,7 @@ const createProductSchema = z.strictObject({
       z.strictObject({
         name: z.string().trim().min(1).max(100),
         priceCents: z.number().int().min(0).max(10_000_000),
+        pricingMode: z.enum(['PIECE', 'WEIGHT']).optional(),
         stock: z.number().int().min(0).max(1_000_000),
       }),
     )
@@ -33,11 +34,15 @@ const updateSkuSchema = z
   .strictObject({
     name: z.string().trim().min(1).max(100).optional(),
     priceCents: z.number().int().min(0).max(10_000_000).optional(),
+    pricingMode: z.enum(['PIECE', 'WEIGHT']).optional(),
     status: z.enum(['ON_SALE', 'OFF_SALE']).optional(),
   })
   .refine(
     (value) =>
-      value.name !== undefined || value.priceCents !== undefined || value.status !== undefined,
+      value.name !== undefined ||
+      value.priceCents !== undefined ||
+      value.pricingMode !== undefined ||
+      value.status !== undefined,
     { message: '至少提供一个需要更新的字段' },
   );
 
@@ -69,6 +74,7 @@ export class AdminCatalogController {
   ): ReturnType<CatalogService['updateSku']> {
     return this.catalogService.updateSku(skuId, {
       ...body,
+      pricingMode: body.pricingMode as PricingMode | undefined,
       status: body.status as SkuStatus | undefined,
     });
   }

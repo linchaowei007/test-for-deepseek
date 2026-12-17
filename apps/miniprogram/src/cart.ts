@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro';
+import type { PricingMode } from '@supermarket/shared';
 
 export interface CartItem {
   skuId: string;
@@ -6,6 +7,8 @@ export interface CartItem {
   skuName: string;
   unitPriceCents: number;
   quantity: number;
+  pricingMode?: PricingMode;
+  estimatedWeightGrams?: number;
 }
 
 const CART_KEY = 'supermarket_cart';
@@ -21,7 +24,12 @@ function isCartItem(value: unknown): value is CartItem {
     typeof item.skuName === 'string' &&
     typeof item.unitPriceCents === 'number' &&
     typeof item.quantity === 'number' &&
-    item.quantity > 0
+    item.quantity > 0 &&
+    (item.pricingMode === undefined ||
+      item.pricingMode === 'PIECE' ||
+      item.pricingMode === 'WEIGHT') &&
+    (item.estimatedWeightGrams === undefined ||
+      (typeof item.estimatedWeightGrams === 'number' && item.estimatedWeightGrams > 0))
   );
 }
 
@@ -41,13 +49,20 @@ function saveCart(items: CartItem[]): void {
 export function addToCart(item: Omit<CartItem, 'quantity'>, quantity: number): CartItem[] {
   const items = getCart();
   const existing = items.find((entry) => entry.skuId === item.skuId);
+  const isWeight = item.pricingMode === 'WEIGHT';
   if (existing) {
-    existing.quantity = Math.min(999, existing.quantity + quantity);
+    existing.quantity = isWeight ? 1 : Math.min(999, existing.quantity + quantity);
     existing.productName = item.productName;
     existing.skuName = item.skuName;
     existing.unitPriceCents = item.unitPriceCents;
+    existing.pricingMode = item.pricingMode;
+    existing.estimatedWeightGrams = isWeight ? item.estimatedWeightGrams : undefined;
   } else {
-    items.push({ ...item, quantity: Math.min(999, quantity) });
+    items.push({
+      ...item,
+      quantity: isWeight ? 1 : Math.min(999, quantity),
+      pricingMode: item.pricingMode ?? 'PIECE',
+    });
   }
   saveCart(items);
   return items;
@@ -56,7 +71,11 @@ export function addToCart(item: Omit<CartItem, 'quantity'>, quantity: number): C
 export function updateCartQuantity(skuId: string, quantity: number): CartItem[] {
   const items = getCart();
   const next = items
-    .map((item) => (item.skuId === skuId ? { ...item, quantity: Math.min(999, quantity) } : item))
+    .map((item) =>
+      item.skuId === skuId && item.pricingMode !== 'WEIGHT'
+        ? { ...item, quantity: Math.min(999, quantity) }
+        : item,
+    )
     .filter((item) => item.quantity > 0);
   saveCart(next);
   return next;

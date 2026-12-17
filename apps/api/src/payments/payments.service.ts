@@ -1,10 +1,11 @@
 import { OrderStatus, Prisma } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { CouponService } from '../coupons/coupon.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
+import { RefundService } from '../refunds/refunds.service';
 import type { WechatCallbackDto } from './payment.schema';
 
 export interface PaymentCallbackResult {
@@ -12,14 +13,18 @@ export interface PaymentCallbackResult {
   status: OrderStatus;
   transactionId: string;
   idempotent: boolean;
+  autoRefundNo?: string;
 }
 
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly wechatPayService: WechatPayService,
     private readonly couponService: CouponService,
+    private readonly refundService: RefundService,
   ) {}
 
   async mockPay(customerId: string, orderId: string): Promise<PaymentCallbackResult> {
@@ -65,7 +70,8 @@ export class PaymentsService {
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const outcome: { result: PaymentCallbackResult; lateRefundId?: string } =
+        await this.prisma.$transaction(async (tx) => {
         const existingPayment = await tx.payment.findUnique({
           where: { transactionId: input.transactionId },
           include: { order: true },
@@ -75,10 +81,12 @@ export class PaymentsService {
             throw new AppError(ErrorCode.CONFLICT, '支付交易号已被其他订单使用', 409);
           }
           return {
-            orderNo: existingPayment.order.orderNo,
-            status: existingPayment.order.status,
-            transactionId: existingPayment.transactionId,
-            idempotent: true,
+            result: {
+              orderNo: existingPayment.order.orderNo,
+              status: existingPayment.order.status,
+              transactionId: existingPayment.transactionId,
+              idempotent: true,
+            } satisfies PaymentCallbackResult,
           };
         }
 
@@ -88,6 +96,41 @@ export class PaymentsService {
         }
         if (order.totalCents - order.discountCents !== input.amountCents) {
           throw new AppError(ErrorCode.PAYMENT_FAILED, '支付金额与订单金额不一致', 400);
+        }
+
+        if (order.status === OrderStatus.CANCELLED) {
+          await tx.payment.create({
+            data: {
+              orderId: order.id,
+              transactionId: input.transactionId,
+              provider: 'WECHAT_MOCK',
+              amountCents: input.amountCents,
+              status: 'SUCCESS',
+            },
+          });
+          await tx.orderStatusLog.create({
+            data: {
+              orderId: order.id,
+              fromStatus: OrderStatus.CANCELLED,
+              toStatus: OrderStatus.CANCELLED,
+              remark: `订单取消后支付到账(${input.transactionId})，自动发起退款`,
+            },
+          });
+          const refund = await this.refundService.createLatePaymentRefundInTransaction(tx, {
+            order,
+            amountCents: input.amountCents,
+            reason: `订单取消或超时后支付到账，自动退款(${input.transactionId})`,
+          });
+          return {
+            result: {
+              orderNo: order.orderNo,
+              status: OrderStatus.CANCELLED,
+              transactionId: input.transactionId,
+              idempotent: false,
+              autoRefundNo: refund.refundNo,
+            } satisfies PaymentCallbackResult,
+            lateRefundId: refund.id,
+          };
         }
 
         OrderStateMachine.assertTransition(order.status, OrderStatus.PAID);
@@ -120,12 +163,27 @@ export class PaymentsService {
         });
 
         return {
-          orderNo: order.orderNo,
-          status: OrderStatus.PAID,
-          transactionId: input.transactionId,
-          idempotent: false,
+          result: {
+            orderNo: order.orderNo,
+            status: OrderStatus.PAID,
+            transactionId: input.transactionId,
+            idempotent: false,
+          } satisfies PaymentCallbackResult,
         };
       });
+
+      if (outcome.lateRefundId) {
+        try {
+          await this.refundService.processRefund(outcome.lateRefundId);
+        } catch (error) {
+          this.logger.warn(
+            `订单 ${outcome.result.orderNo} 取消后到账自动退款处理失败，退款单已保留待人工处理: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+      return outcome.result;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const existingPayment = await this.prisma.payment.findUnique({

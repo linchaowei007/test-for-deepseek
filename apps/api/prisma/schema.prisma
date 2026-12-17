@@ -17,6 +17,29 @@ enum SkuStatus {
   OFF_SALE
 }
 
+enum PricingMode {
+  PIECE
+  WEIGHT
+}
+
+enum RefundType {
+  CUSTOMER_CANCEL
+  AFTER_SALE
+  WEIGHT_DIFFERENCE
+  LATE_PAYMENT
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum SupplementStatus {
+  PENDING_PAYMENT
+  PAID
+}
+
 enum OrderStatus {
   PENDING_PAYMENT
   PAID
@@ -76,14 +99,15 @@ model Product {
 }
 
 model Sku {
-  id         String     @id @default(cuid())
-  productId  String     @map("product_id")
-  name       String
-  priceCents Int        @map("price_cents")
-  status     SkuStatus   @default(ON_SALE)
-  createdAt  DateTime   @default(now()) @map("created_at")
-  updatedAt  DateTime   @updatedAt @map("updated_at")
-  deletedAt  DateTime?  @map("deleted_at")
+  id          String      @id @default(cuid())
+  productId   String      @map("product_id")
+  name        String
+  priceCents  Int         @map("price_cents")
+  pricingMode PricingMode @default(PIECE) @map("pricing_mode")
+  status      SkuStatus   @default(ON_SALE)
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+  deletedAt   DateTime?   @map("deleted_at")
 
   product     Product     @relation(fields: [productId], references: [id])
   inventories Inventory[]
@@ -116,6 +140,8 @@ model Customer {
 
   orders          Order[]
   customerCoupons CustomerCoupon[]
+  refundOrders    RefundOrder[]
+  supplements     SupplementCharge[]
 
   @@map("customers")
 }
@@ -152,6 +178,8 @@ model Order {
   items          OrderItem[]
   statusLogs     OrderStatusLog[]
   payments       Payment[]
+  refundOrders   RefundOrder[]
+  supplements    SupplementCharge[]
 
   @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
@@ -162,18 +190,25 @@ model Order {
 }
 
 model OrderItem {
-  id             String   @id @default(cuid())
-  orderId        String   @map("order_id")
-  skuId          String   @map("sku_id")
-  productName    String   @map("product_name")
-  skuName        String   @map("sku_name")
-  unitPriceCents Int      @map("unit_price_cents")
-  quantity       Int
-  subtotalCents  Int      @map("subtotal_cents")
-  createdAt      DateTime @default(now()) @map("created_at")
+  id                   String      @id @default(cuid())
+  orderId              String      @map("order_id")
+  skuId                String      @map("sku_id")
+  productName          String      @map("product_name")
+  skuName              String      @map("sku_name")
+  unitPriceCents       Int         @map("unit_price_cents")
+  quantity             Int
+  subtotalCents        Int         @map("subtotal_cents")
+  pricingMode          PricingMode @default(PIECE) @map("pricing_mode")
+  estimatedWeightGrams Int?        @map("estimated_weight_grams")
+  actualWeightGrams    Int?        @map("actual_weight_grams")
+  actualSubtotalCents  Int?        @map("actual_subtotal_cents")
+  weightRecordedAt     DateTime?   @map("weight_recorded_at")
+  createdAt            DateTime    @default(now()) @map("created_at")
 
-  order Order @relation(fields: [orderId], references: [id])
-  sku   Sku   @relation(fields: [skuId], references: [id])
+  order         Order             @relation(fields: [orderId], references: [id])
+  sku           Sku               @relation(fields: [skuId], references: [id])
+  refundOrders  RefundOrder[]
+  supplement    SupplementCharge?
 
   @@index([orderId])
   @@map("order_items")
@@ -206,6 +241,54 @@ model Payment {
 
   @@index([orderId])
   @@map("payments")
+}
+
+model RefundOrder {
+  id               String       @id @default(cuid())
+  refundNo         String       @unique @map("refund_no")
+  orderId          String       @map("order_id")
+  orderItemId      String?      @map("order_item_id")
+  customerId       String       @map("customer_id")
+  type             RefundType
+  status           RefundStatus @default(PENDING)
+  amountCents      Int          @map("amount_cents")
+  reason           String?      @db.Text
+  fromStatus       OrderStatus  @map("from_status")
+  providerRefundNo String?      @unique @map("provider_refund_no")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+  processedAt      DateTime?    @map("processed_at")
+
+  order     Order     @relation(fields: [orderId], references: [id])
+  orderItem OrderItem? @relation(fields: [orderItemId], references: [id])
+  customer  Customer  @relation(fields: [customerId], references: [id])
+
+  @@unique([orderItemId, type])
+  @@index([orderId])
+  @@index([customerId, createdAt])
+  @@index([status, createdAt])
+  @@map("refund_orders")
+}
+
+model SupplementCharge {
+  id                  String           @id @default(cuid())
+  chargeNo            String           @unique @map("charge_no")
+  orderId             String           @map("order_id")
+  orderItemId         String           @unique @map("order_item_id")
+  customerId          String           @map("customer_id")
+  amountCents         Int              @map("amount_cents")
+  status              SupplementStatus @default(PENDING_PAYMENT)
+  providerTransactionId String?        @unique @map("provider_transaction_id")
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+  paidAt              DateTime?        @map("paid_at")
+
+  order     Order     @relation(fields: [orderId], references: [id])
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id])
+  customer  Customer  @relation(fields: [customerId], references: [id])
+
+  @@index([orderId])
+  @@map("supplement_charges")
 }
 
 model Coupon {

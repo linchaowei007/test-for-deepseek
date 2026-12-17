@@ -8,7 +8,13 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   DELIVERING: [OrderStatus.COMPLETED, OrderStatus.REFUNDING],
   COMPLETED: [OrderStatus.REFUNDING],
   CANCELLED: [],
-  REFUNDING: [OrderStatus.REFUNDED],
+  REFUNDING: [
+    OrderStatus.REFUNDED,
+    OrderStatus.PAID,
+    OrderStatus.PICKING,
+    OrderStatus.DELIVERING,
+    OrderStatus.COMPLETED,
+  ],
   REFUNDED: [],
 };
 

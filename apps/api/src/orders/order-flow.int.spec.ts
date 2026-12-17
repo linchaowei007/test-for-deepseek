@@ -9,6 +9,7 @@ import { InventoryService } from '../inventory/inventory.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RefundService } from '../refunds/refunds.service';
 import { OrdersService } from './orders.service';
 
 for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../../.env')]) {
@@ -29,7 +30,14 @@ const ordersService = new OrdersService(
   inventoryService,
   couponService,
 );
-const paymentsService = new PaymentsService(prismaService, new WechatPayService(), couponService);
+const wechatPayService = new WechatPayService();
+const refundService = new RefundService(prismaService, wechatPayService);
+const paymentsService = new PaymentsService(
+  prismaService,
+  wechatPayService,
+  couponService,
+  refundService,
+);
 
 let storeId = '';
 let productId = '';

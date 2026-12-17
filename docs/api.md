@@ -95,7 +95,20 @@
       "name": "农夫山泉 550ml",
       "description": "天然饮用水",
       "skus": [
-        { "id": "cuid", "name": "550ml/瓶", "priceCents": 200, "availableStock": 100 }
+        {
+          "id": "cuid",
+          "name": "550ml/瓶",
+          "priceCents": 200,
+          "pricingMode": "PIECE",
+          "availableStock": 100
+        },
+        {
+          "id": "cuid2",
+          "name": "散装称重",
+          "priceCents": 599,
+          "pricingMode": "WEIGHT",
+          "availableStock": 20
+        }
       ]
     }
   ]
@@ -111,12 +124,17 @@
 ```json
 {
   "storeId": "cuid",
-  "items": [{ "skuId": "cuid", "quantity": 2 }],
+  "items": [
+    { "skuId": "cuid", "quantity": 2 },
+    { "skuId": "cuid2", "quantity": 1, "estimatedWeightGrams": 650 }
+  ],
   "customerCouponId": "customer-coupon-cuid"
 }
 ```
 
 `customerCouponId` 可选；传入时由 `CouponService` 校验归属、状态、有效期与门槛，返回优惠预览（不锁定优惠券）。不传时 `discountCents` 为 `0`、`payableCents` 等于 `totalCents`。
+
+称重计价规则：`pricingMode = "WEIGHT"` 的 SKU 以 `priceCents` 表示每 500g 的单价（分），下单时必须传 `estimatedWeightGrams`（整数克，1-100000）且 `quantity` 必须为 `1`；金额按 `round(priceCents × estimatedWeightGrams / 500)` 计算为整数分。计件 SKU 不允许传 `estimatedWeightGrams`。
 
 响应 `data`：
 
@@ -129,6 +147,8 @@
       "productName": "农夫山泉 550ml",
       "skuName": "550ml/瓶",
       "unitPriceCents": 200,
+      "pricingMode": "PIECE",
+      "estimatedWeightGrams": null,
       "quantity": 2,
       "subtotalCents": 400
     }
@@ -151,7 +171,10 @@
 ```json
 {
   "storeId": "cuid",
-  "items": [{ "skuId": "cuid", "quantity": 2 }],
+  "items": [
+    { "skuId": "cuid", "quantity": 2 },
+    { "skuId": "cuid2", "quantity": 1, "estimatedWeightGrams": 650 }
+  ],
   "address": {
     "receiverName": "张三",
     "receiverPhone": "13800138000",
@@ -177,7 +200,7 @@
 
 金额与快照字段：`totalCents` 为商品合计，`discountCents` 为实际优惠金额（不超过商品合计），应付金额为 `totalCents - discountCents`；使用优惠券时订单保存 `customerCouponId`、`couponTitle`、`couponThresholdCents`、`couponDiscountCents` 快照。优惠券规则错误码包括 `COUPON_NOT_FOUND`、`COUPON_NOT_OWNED`、`COUPON_UNAVAILABLE`、`COUPON_EXPIRED`、`COUPON_THRESHOLD_NOT_MET`；并发重复占用同一张券时仅一个订单成功，另一个事务回滚。
 
-响应 `data` 为订单详情（包含 `items`、`statusLogs`、`payments` 以及 `payExpireAt` 支付截止时间）。
+响应 `data` 为订单详情（包含 `items`、`statusLogs`、`payments`、`refundOrders`、`supplements` 以及 `payExpireAt` 支付截止时间）。`items` 保存 `pricingMode`、`estimatedWeightGrams` 以及拣货后的 `actualWeightGrams`、`actualSubtotalCents` 快照。
 
 ### GET /api/v1/orders
 
@@ -231,7 +254,9 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 }
 ```
 
-处理规则：验签失败返回 `PAYMENT_FAILED`；交易号唯一且幂等（重复回调返回原结果 `idempotent: true`）；校验支付金额与订单应付金额一致（`totalCents - discountCents`）；仅 `PENDING_PAYMENT` 可流转为 `PAID`，并写入 `order_status_log`；支付成功后调用 `CouponService.redeemForOrder` 将锁定优惠券核销为 `USED` 并记录 `usedOrderId` / `usedAt`，核销失败则整个支付事务回滚。
+处理规则：验签失败返回 `PAYMENT_FAILED`；交易号唯一且幂等（重复回调返回原结果 `idempotent: true`）；校验支付金额与订单应付金额一致（`totalCents - discountCents`）；`PENDING_PAYMENT` 可流转为 `PAID`，并写入 `order_status_log`；支付成功后调用 `CouponService.redeemForOrder` 将锁定优惠券核销为 `USED` 并记录 `usedOrderId` / `usedAt`，核销失败则整个支付事务回滚。
+
+迟到支付兜底：微信回调到达时若订单已因取消或超时变为 `CANCELLED`，不能拒绝已到账的支付；服务端会记录 `Payment` 与状态日志（备注“订单取消后支付到账，自动发起退款”），并创建 `type = LATE_PAYMENT` 的退款单自动走退款流程，订单保持 `CANCELLED`，响应额外返回 `autoRefundNo`。同一交易号重复回调仍幂等返回 `idempotent: true`，不会重复生成退款单。
 
 响应 `data`：
 
@@ -256,6 +281,73 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 
 响应 `data` 与支付回调一致：`{ orderNo, status, transactionId, idempotent }`。订单不存在返回 `NOT_FOUND`，非待支付状态返回 `INVALID_ORDER_STATUS`。
 
+### 售后退款接口（顾客端）
+
+需要顾客登录态，仅可操作自己的订单。
+
+#### POST /api/v1/orders/:orderId/refunds
+
+申请退款或取消并退款。
+
+请求体（字段均可选）：
+
+```json
+{
+  "cancelAndRefund": true,
+  "amountCents": 500,
+  "reason": "商品破损"
+}
+```
+
+规则：
+
+- 可退款订单状态：`PAID`、`PICKING`、`DELIVERING`、`COMPLETED`；`PENDING_PAYMENT`、`CANCELLED`、`REFUNDING`、`REFUNDED` 返回 `409 INVALID_ORDER_STATUS`。
+- `cancelAndRefund: true`：仅 `PAID`（已支付且未拣货）可直接退款，金额必须等于剩余可退金额（未传时默认全额），创建 `CUSTOMER_CANCEL` 退款单并立即退款；若订单已拣货返回 `INVALID_ORDER_STATUS`。
+- 普通售后申请：创建 `AFTER_SALE`、`PENDING` 状态的退款单，订单状态暂不变更，由管理端审核；`amountCents` 未传时默认剩余可退金额。
+- 金额上限：同一订单所有 `PENDING` + `SUCCESS` 退款单累计不得超过实付金额 `totalCents - discountCents`，超出返回 `400 REFUND_AMOUNT_EXCEEDED`。订单存在待处理退款申请时再次申请返回 `409 CONFLICT`。
+
+响应 `data` 为退款单（含 `refundNo`、`type`、`status`、`amountCents`、`providerRefundNo`、`orderStatus` 等）。
+
+#### GET /api/v1/refunds/mine
+
+返回当前顾客的退款单列表（含订单号与订单状态）。
+
+#### POST /api/v1/refunds/wechat/callback
+
+Mock 微信退款回调（`WECHAT_PAY_MOCK=true` 时启用）。
+
+请求头：`x-wechatpay-signature: <hex hmac-sha256>`
+
+签名算法（仅本地 Mock）：
+
+```text
+hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amountCents}|${status}`))
+```
+
+请求体：
+
+```json
+{
+  "refundNo": "RF20261217120000000001",
+  "providerRefundNo": "mock-refund-RF20261217120000000001",
+  "amountCents": 500,
+  "status": "SUCCESS"
+}
+```
+
+处理规则：验签失败返回 `401 PAYMENT_FAILED`；校验退款金额；`providerRefundNo` 唯一；重复回调返回 `idempotent: true` 且不重复变更订单状态或写状态日志。退款成功时按累计成功退款金额判断：累计等于实付金额则 `REFUNDING → REFUNDED`；部分退款则按退款单 `fromStatus` 恢复原订单状态（如 `PAID` / `PICKING` / `DELIVERING` / `COMPLETED`）以便后续履约或继续退款；退款失败时同样恢复原状态。`LATE_PAYMENT` 退款不改变已取消订单的状态。
+
+### 称重商品多退少补
+
+- SKU 通过 `pricingMode` 区分 `PIECE`（计件）与 `WEIGHT`（称重，`priceCents` 为每 500g 单价，分）。
+- 下单按 `estimatedWeightGrams` 预估重量计价，订单项保存预估重量与预估小计；库存按 1 份预占。
+- 管理端在订单 `PICKING` 状态录入实际重量后按 `round(unitPriceCents × actualWeightGrams / 500)` 计算实际小计：
+  - 实际小计低于预估：生成 `WEIGHT_DIFFERENCE` 退差退款单，自动走退款流程（余额不足时返回 `REFUND_AMOUNT_EXCEEDED`）。
+  - 实际小计高于预估：生成 `supplement_charges` 补差单（`PENDING_PAYMENT`），本地可通过 Mock 收款接口完成收款。
+  - 实际小计相等：仅记录实称重量。
+- 每个称重订单项只允许录入一次实际重量，重复录入返回 `409 CONFLICT`，不会重复生成退款单或补差单。
+- 订单从 `PICKING → DELIVERING` 前必须完成所有称重商品的实际重量录入且补差单已收款，否则返回 `409 INVALID_WEIGHT_RECORD`。
+
 ## 管理后台接口
 
 以下接口均需要 `Authorization: Bearer <ADMIN_TOKEN>`。
@@ -264,17 +356,25 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 | --- | --- | --- |
 | GET | `/api/v1/admin/stores` | 门店列表 |
 | PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` |
-| GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含可售库存 `stock`、已预占 `reserved`） |
-| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`skus[{name, priceCents, stock}]`） |
-| PATCH | `/api/v1/admin/skus/:skuId` | 修改 SKU 名称、价格（分）或状态（`ON_SALE` / `OFF_SALE`） |
+| GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `pricingMode`、可售库存 `stock`、已预占 `reserved`） |
+| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`skus[{name, priceCents, pricingMode?, stock}]`） |
+| PATCH | `/api/v1/admin/skus/:skuId` | 修改 SKU 名称、价格（分）、计价方式（`PIECE` / `WEIGHT`）或状态（`ON_SALE` / `OFF_SALE`） |
 | PUT | `/api/v1/admin/inventories` | 调整可售库存（`storeId`、`skuId`、`stock`），不可低于已预占库存 |
 | GET | `/api/v1/admin/orders?status=PAID` | 订单列表（`status` 可选） |
 | GET | `/api/v1/admin/orders/:orderId` | 订单详情（含商品、状态日志、支付记录、优惠券快照） |
 | POST | `/api/v1/admin/orders/:orderId/transition` | 订单履约流转，请求体 `{ "toStatus": "PICKING" \| "DELIVERING" \| "COMPLETED" }` |
+| POST | `/api/v1/admin/orders/:orderId/items/:itemId/weight` | 拣货中录入称重商品实际重量，请求体 `{ "actualWeightGrams": 400 }`，返回预估/实际小计、差价、退差退款单或补差单 |
+| POST | `/api/v1/admin/supplements/:chargeId/mock-pay` | 本地 Mock 收取称重补差（`WECHAT_PAY_MOCK=true`），幂等返回补差单 |
+| GET | `/api/v1/admin/refunds?status=PENDING` | 退款单列表（`status` 可选 `PENDING` / `SUCCESS` / `FAILED`），含订单号与订单状态 |
+| POST | `/api/v1/admin/refunds` | 管理端发起并立即处理退款：`{ orderId, amountCents, reason? }` |
+| POST | `/api/v1/admin/refunds/:refundId/approve` | 审核通过待处理退款单并调用退款（幂等） |
+| POST | `/api/v1/admin/refunds/:refundId/reject` | 驳回待处理退款单：`{ reason? }`，状态置为 `FAILED`；`LATE_PAYMENT` 自动退款不可驳回 |
 | GET | `/api/v1/admin/coupons` | 优惠券列表（含已领取数 `claimedCount`、已核销数 `usedCount`） |
 | POST | `/api/v1/admin/coupons` | 创建满减券：`{ title, thresholdCents, discountCents, totalQuantity, validFrom, validUntil }`，要求 `0 < discountCents < thresholdCents` 且 `validUntil > validFrom` |
 | PATCH | `/api/v1/admin/coupons/:couponId` | 启用/停用优惠券：`{ "status": "ACTIVE" \| "INACTIVE" }` |
 | POST | `/api/v1/admin/coupons/:couponId/issue` | 向指定顾客发放优惠券：`{ "customerId": "cuid" }`，遵循每人每券限领一张与库存约束 |
 | GET | `/api/v1/admin/customers` | 顾客列表（管理端发券选择顾客使用） |
 
-履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`，复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`。
+履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`，复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
+
+订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到原履约状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。

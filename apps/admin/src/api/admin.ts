@@ -1,3 +1,9 @@
+import type {
+  PricingMode,
+  RefundStatus,
+  RefundType,
+  SupplementStatus,
+} from '@supermarket/shared';
 import { request } from './http';
 
 export type SaleStatus = 'ON_SALE' | 'OFF_SALE';
@@ -16,6 +22,7 @@ export interface AdminSku {
   id: string;
   name: string;
   priceCents: number;
+  pricingMode: PricingMode;
   status: SaleStatus;
   stock: number;
   reserved: number;
@@ -34,12 +41,18 @@ export interface CreateProductPayload {
   storeId: string;
   name: string;
   description?: string;
-  skus: Array<{ name: string; priceCents: number; stock: number }>;
+  skus: Array<{
+    name: string;
+    priceCents: number;
+    pricingMode?: PricingMode;
+    stock: number;
+  }>;
 }
 
 export interface UpdateSkuPayload {
   name?: string;
   priceCents?: number;
+  pricingMode?: PricingMode;
   status?: SaleStatus;
 }
 
@@ -50,6 +63,11 @@ export interface OrderItem {
   unitPriceCents: number;
   quantity: number;
   subtotalCents: number;
+  pricingMode?: PricingMode;
+  estimatedWeightGrams?: number | null;
+  actualWeightGrams?: number | null;
+  actualSubtotalCents?: number | null;
+  weightRecordedAt?: string | null;
 }
 
 export interface AdminOrder {
@@ -62,6 +80,7 @@ export interface AdminOrder {
   receiverName: string;
   receiverPhone: string;
   createdAt: string;
+  payExpireAt: string;
   paidAt: string | null;
   items: OrderItem[];
 }
@@ -83,6 +102,60 @@ export interface OrderPayment {
   createdAt: string;
 }
 
+export interface RefundRecord {
+  id: string;
+  refundNo: string;
+  orderId: string;
+  orderItemId: string | null;
+  customerId: string;
+  type: RefundType;
+  status: RefundStatus;
+  amountCents: number;
+  reason: string | null;
+  fromStatus: string;
+  providerRefundNo: string | null;
+  createdAt: string;
+  updatedAt: string;
+  processedAt: string | null;
+}
+
+export interface AdminRefund extends RefundRecord {
+  order: {
+    id: string;
+    orderNo: string;
+    status: string;
+    totalCents: number;
+    discountCents: number;
+    customerId: string;
+    receiverName: string;
+  };
+}
+
+export interface SupplementCharge {
+  id: string;
+  chargeNo: string;
+  orderId: string;
+  orderItemId: string;
+  customerId: string;
+  amountCents: number;
+  status: SupplementStatus;
+  providerTransactionId: string | null;
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface WeighingResult {
+  orderId: string;
+  orderItemId: string;
+  estimatedWeightGrams: number;
+  actualWeightGrams: number;
+  estimatedSubtotalCents: number;
+  actualSubtotalCents: number;
+  differenceCents: number;
+  refund: RefundRecord | null;
+  supplement: SupplementCharge | null;
+}
+
 export interface AdminOrderDetail extends AdminOrder {
   storeId: string;
   customerId: string;
@@ -99,6 +172,8 @@ export interface AdminOrderDetail extends AdminOrder {
   items: OrderItem[];
   statusLogs: OrderStatusLog[];
   payments: OrderPayment[];
+  refundOrders: RefundRecord[];
+  supplements: SupplementCharge[];
 }
 
 export type OrderTransitionTarget = 'PICKING' | 'DELIVERING' | 'COMPLETED';
@@ -179,6 +254,50 @@ export const adminApi = {
         body: JSON.stringify({ toStatus }),
       },
     ).then((res) => res.data);
+  },
+  recordActualWeight(
+    orderId: string,
+    itemId: string,
+    actualWeightGrams: number,
+  ): Promise<WeighingResult> {
+    return request<WeighingResult>(
+      `/admin/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/weight`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ actualWeightGrams }),
+      },
+    ).then((res) => res.data);
+  },
+  collectSupplement(chargeId: string): Promise<SupplementCharge & { idempotent: boolean }> {
+    return request<SupplementCharge & { idempotent: boolean }>(
+      `/admin/supplements/${encodeURIComponent(chargeId)}/mock-pay`,
+      { method: 'POST' },
+    ).then((res) => res.data);
+  },
+  listRefunds(status?: RefundStatus): Promise<AdminRefund[]> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<AdminRefund[]>(`/admin/refunds${query}`).then((res) => res.data);
+  },
+  createRefund(payload: {
+    orderId: string;
+    amountCents: number;
+    reason?: string;
+  }): Promise<RefundRecord> {
+    return request<RefundRecord>('/admin/refunds', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  approveRefund(refundId: string): Promise<RefundRecord> {
+    return request<RefundRecord>(`/admin/refunds/${encodeURIComponent(refundId)}/approve`, {
+      method: 'POST',
+    }).then((res) => res.data);
+  },
+  rejectRefund(refundId: string, reason?: string): Promise<RefundRecord> {
+    return request<RefundRecord>(`/admin/refunds/${encodeURIComponent(refundId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }).then((res) => res.data);
   },
   listCoupons(): Promise<AdminCoupon[]> {
     return request<AdminCoupon[]>('/admin/coupons').then((res) => res.data);

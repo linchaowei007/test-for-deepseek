@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { ProductStatus, SkuStatus } from '@prisma/client';
+import { PricingMode, ProductStatus, SkuStatus } from '@prisma/client';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 export interface CreateSkuInput {
   name: string;
   priceCents: number;
+  pricingMode?: PricingMode;
   stock: number;
 }
 
@@ -20,6 +21,7 @@ export interface CreateProductInput {
 export interface UpdateSkuInput {
   name?: string;
   priceCents?: number;
+  pricingMode?: PricingMode;
   status?: SkuStatus;
 }
 
@@ -41,6 +43,7 @@ export class CatalogService {
         id: string;
         name: string;
         priceCents: number;
+        pricingMode: PricingMode;
         status: SkuStatus;
         stock: number;
         reserved: number;
@@ -79,6 +82,7 @@ export class CatalogService {
           id: sku.id,
           name: sku.name,
           priceCents: sku.priceCents,
+          pricingMode: sku.pricingMode,
           status: sku.status,
           stock: inventory?.stock ?? 0,
           reserved: inventory?.reserved ?? 0,
@@ -96,6 +100,7 @@ export class CatalogService {
       id: string;
       name: string;
       priceCents: number;
+      pricingMode: PricingMode;
       status: SkuStatus;
       stock: number;
       reserved: number;
@@ -124,6 +129,7 @@ export class CatalogService {
             productId: product.id,
             name: skuInput.name,
             priceCents: skuInput.priceCents,
+            pricingMode: skuInput.pricingMode ?? PricingMode.PIECE,
           },
         });
         const inventory = await this.inventoryService.setStock(
@@ -136,6 +142,7 @@ export class CatalogService {
           id: sku.id,
           name: sku.name,
           priceCents: sku.priceCents,
+          pricingMode: sku.pricingMode,
           status: sku.status,
           stock: inventory.stock,
           reserved: inventory.reserved,
@@ -157,6 +164,7 @@ export class CatalogService {
     productId: string;
     name: string;
     priceCents: number;
+    pricingMode: PricingMode;
     status: SkuStatus;
   }> {
     const sku = await this.prisma.sku.findFirst({
@@ -175,6 +183,7 @@ export class CatalogService {
         productId: true,
         name: true,
         priceCents: true,
+        pricingMode: true,
         status: true,
       },
     });
@@ -198,6 +207,7 @@ export class CatalogService {
         id: string;
         name: string;
         priceCents: number;
+        pricingMode: PricingMode;
         availableStock: number;
       }>;
     }>;
@@ -244,6 +254,7 @@ export class CatalogService {
           id: sku.id,
           name: sku.name,
           priceCents: sku.priceCents,
+          pricingMode: sku.pricingMode,
           availableStock: sku.inventories[0]?.stock ?? 0,
         })),
       })),

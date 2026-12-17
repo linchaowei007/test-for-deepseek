@@ -13,6 +13,20 @@ function newIdempotencyKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function toQuoteItem(item: CartItem): {
+  skuId: string;
+  quantity: number;
+  estimatedWeightGrams?: number;
+} {
+  return item.pricingMode === 'WEIGHT' && item.estimatedWeightGrams
+    ? {
+        skuId: item.skuId,
+        quantity: 1,
+        estimatedWeightGrams: item.estimatedWeightGrams,
+      }
+    : { skuId: item.skuId, quantity: item.quantity };
+}
+
 export default function CheckoutPage() {
   const [store, setStore] = useState<StoreInfo | null>(null);
   const [items, setItems] = useState<CartItem[]>([]);
@@ -43,10 +57,7 @@ export default function CheckoutPage() {
       const storeInfo = await getDefaultStore();
       setStore(storeInfo);
       const [result, myCoupons] = await Promise.all([
-        quoteCart(
-          storeInfo.id,
-          cartItems.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
-        ),
+        quoteCart(storeInfo.id, cartItems.map(toQuoteItem)),
         listMyCoupons(),
       ]);
       setQuote(result);
@@ -75,7 +86,7 @@ export default function CheckoutPage() {
     try {
       const result = await quoteCart(
         store.id,
-        items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
+        items.map(toQuoteItem),
         nextCouponId || undefined,
       );
       setQuote(result);
@@ -118,7 +129,7 @@ export default function CheckoutPage() {
       const order = await createOrder(
         {
           storeId: store.id,
-          items: items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
+          items: items.map(toQuoteItem),
           address: {
             receiverName: trimmedName,
             receiverPhone: trimmedPhone,
@@ -262,12 +273,17 @@ export default function CheckoutPage() {
                   <View style={{ flex: 1 }}>
                     <View className='subtitle'>{line.productName}</View>
                     <View className='muted'>
-                      {line.skuName} × {line.quantity}
+                      {line.pricingMode === 'WEIGHT'
+                        ? `${line.skuName} · 约 ${line.estimatedWeightGrams}g`
+                        : `${line.skuName} × ${line.quantity}`}
                     </View>
                   </View>
                   <View>
                     <View className='subtitle'>{formatPrice(line.subtotalCents)}</View>
-                    <View className='muted'>{formatPrice(line.unitPriceCents)}/件</View>
+                    <View className='muted'>
+                      {formatPrice(line.unitPriceCents)}
+                      {line.pricingMode === 'WEIGHT' ? '/500g' : '/件'}
+                    </View>
                   </View>
                 </View>
               ))}

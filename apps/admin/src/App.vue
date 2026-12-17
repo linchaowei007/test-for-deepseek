@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { formatPrice } from '@supermarket/shared';
+import { formatPrice, type PricingMode } from '@supermarket/shared';
 import {
   adminApi,
   type AdminCoupon,
@@ -9,10 +9,13 @@ import {
   type AdminOrder,
   type AdminOrderDetail,
   type AdminProduct,
+  type AdminRefund,
   type AdminSku,
+  type OrderItem,
   type OrderTransitionTarget,
   type SaleStatus,
   type Store,
+  type SupplementCharge,
 } from './api/admin';
 
 interface SkuRow {
@@ -29,9 +32,11 @@ const products = ref<AdminProduct[]>([]);
 const orders = ref<AdminOrder[]>([]);
 const coupons = ref<AdminCoupon[]>([]);
 const customers = ref<AdminCustomer[]>([]);
+const refunds = ref<AdminRefund[]>([]);
 const loadingProducts = ref(false);
 const loadingOrders = ref(false);
 const loadingCoupons = ref(false);
+const loadingRefunds = ref(false);
 
 const skuRows = computed<SkuRow[]>(() =>
   products.value.flatMap((product) =>
@@ -100,6 +105,17 @@ async function loadCoupons(): Promise<void> {
     showError(error, '加载优惠券失败');
   } finally {
     loadingCoupons.value = false;
+  }
+}
+
+async function loadRefunds(): Promise<void> {
+  loadingRefunds.value = true;
+  try {
+    refunds.value = await adminApi.listRefunds();
+  } catch (error) {
+    showError(error, '加载退款单失败');
+  } finally {
+    loadingRefunds.value = false;
   }
 }
 
@@ -251,6 +267,7 @@ const createForm = reactive({
   description: '',
   skuName: '',
   priceCents: 100,
+  pricingMode: 'PIECE' as PricingMode,
   stock: 10,
 });
 
@@ -263,6 +280,7 @@ function openCreateDialog(): void {
   createForm.description = '';
   createForm.skuName = '';
   createForm.priceCents = 100;
+  createForm.pricingMode = 'PIECE';
   createForm.stock = 10;
   createDialogVisible.value = true;
 }
@@ -285,6 +303,7 @@ async function submitCreate(): Promise<void> {
         {
           name: createForm.skuName.trim(),
           priceCents: createForm.priceCents,
+          pricingMode: createForm.pricingMode,
           stock: createForm.stock,
         },
       ],
@@ -306,6 +325,7 @@ const editForm = reactive({
   productName: '',
   name: '',
   priceCents: 0,
+  pricingMode: 'PIECE' as PricingMode,
   status: 'ON_SALE' as SaleStatus,
 });
 
@@ -314,6 +334,7 @@ function openEditDialog(row: SkuRow): void {
   editForm.productName = row.productName;
   editForm.name = row.sku.name;
   editForm.priceCents = row.sku.priceCents;
+  editForm.pricingMode = row.sku.pricingMode;
   editForm.status = row.sku.status;
   editDialogVisible.value = true;
 }
@@ -328,6 +349,7 @@ async function submitEdit(): Promise<void> {
     await adminApi.updateSku(editForm.skuId, {
       name: editForm.name.trim(),
       priceCents: editForm.priceCents,
+      pricingMode: editForm.pricingMode,
       status: editForm.status,
     });
     ElMessage.success('SKU 已更新');
@@ -433,6 +455,53 @@ function formatDateTime(value: string | null): string {
   }).format(new Date(value));
 }
 
+const refundTypeLabels: Record<string, string> = {
+  CUSTOMER_CANCEL: '取消退款',
+  AFTER_SALE: '售后退款',
+  WEIGHT_DIFFERENCE: '称重退差',
+  LATE_PAYMENT: '取消后到账退款',
+};
+
+const refundStatusLabels: Record<string, string> = {
+  PENDING: '待处理',
+  SUCCESS: '退款成功',
+  FAILED: '退款失败',
+};
+
+function refundTypeLabel(type: string): string {
+  return refundTypeLabels[type] ?? type;
+}
+
+function refundStatusLabel(status: string): string {
+  return refundStatusLabels[status] ?? status;
+}
+
+function refundStatusTagType(status: string): TagType {
+  switch (status) {
+    case 'SUCCESS':
+      return 'success';
+    case 'FAILED':
+      return 'danger';
+    default:
+      return 'warning';
+  }
+}
+
+function pricingModeLabel(mode?: PricingMode): string {
+  return mode === 'WEIGHT' ? '称重（元/500g）' : '计件';
+}
+
+function isPayExpired(order: { status: string; payExpireAt: string }): boolean {
+  return order.status === 'PENDING_PAYMENT' && new Date(order.payExpireAt).getTime() <= Date.now();
+}
+
+function payDeadlineText(order: { status: string; payExpireAt: string }): string {
+  if (order.status !== 'PENDING_PAYMENT') {
+    return '-';
+  }
+  return `${formatDateTime(order.payExpireAt)}${isPayExpired(order) ? '（已超时）' : ''}`;
+}
+
 function nextTransition(status: string): { toStatus: OrderTransitionTarget; label: string } | null {
   switch (status) {
     case 'PAID':
@@ -450,11 +519,19 @@ const transitioningId = ref('');
 const detailVisible = ref(false);
 const loadingDetail = ref(false);
 const orderDetail = ref<AdminOrderDetail | null>(null);
+const weightInputs = reactive<Record<string, number>>({});
+const weighingItemId = ref('');
+const collectingChargeId = ref('');
 
 async function loadOrderDetail(orderId: string): Promise<void> {
   loadingDetail.value = true;
   try {
     orderDetail.value = await adminApi.getOrder(orderId);
+    for (const item of orderDetail.value.items) {
+      if (item.id && item.pricingMode === 'WEIGHT') {
+        weightInputs[item.id] = item.actualWeightGrams ?? item.estimatedWeightGrams ?? 500;
+      }
+    }
   } catch (error) {
     showError(error, '加载订单详情失败');
   } finally {
@@ -466,6 +543,154 @@ async function openOrderDetail(order: AdminOrder): Promise<void> {
   detailVisible.value = true;
   orderDetail.value = null;
   await loadOrderDetail(order.id);
+}
+
+async function submitActualWeight(item: OrderItem): Promise<void> {
+  if (!orderDetail.value || !item.id) {
+    return;
+  }
+  const actualWeightGrams = weightInputs[item.id];
+  if (!actualWeightGrams || actualWeightGrams < 1) {
+    ElMessage.warning('请输入有效的实际重量（克）');
+    return;
+  }
+  weighingItemId.value = item.id;
+  try {
+    const result = await adminApi.recordActualWeight(
+      orderDetail.value.id,
+      item.id,
+      actualWeightGrams,
+    );
+    if (result.differenceCents < 0) {
+      ElMessage.success(`已生成退差退款单：${formatPrice(-result.differenceCents)}`);
+    } else if (result.differenceCents > 0) {
+      ElMessage.success(`已生成补差单：${formatPrice(result.differenceCents)}，请收取补差`);
+    } else {
+      ElMessage.success('称重一致，无需退补差价');
+    }
+    await loadOrderDetail(orderDetail.value.id);
+    await Promise.all([loadOrders(), loadRefunds()]);
+  } catch (error) {
+    showError(error, '录入实际重量失败');
+  } finally {
+    weighingItemId.value = '';
+  }
+}
+
+async function collectSupplement(charge: SupplementCharge): Promise<void> {
+  if (!orderDetail.value) {
+    return;
+  }
+  collectingChargeId.value = charge.id;
+  try {
+    await adminApi.collectSupplement(charge.id);
+    ElMessage.success('补差已收款（Mock）');
+    await loadOrderDetail(orderDetail.value.id);
+    await loadOrders();
+  } catch (error) {
+    showError(error, '收取补差失败');
+  } finally {
+    collectingChargeId.value = '';
+  }
+}
+
+async function refreshAfterRefundChange(orderId?: string): Promise<void> {
+  await Promise.all([loadOrders(), loadRefunds()]);
+  if (detailVisible.value && orderDetail.value && (!orderId || orderDetail.value.id === orderId)) {
+    await loadOrderDetail(orderDetail.value.id);
+  }
+}
+
+const refundActionId = ref('');
+const createRefundDialogVisible = ref(false);
+const creatingRefund = ref(false);
+const createRefundForm = reactive({
+  orderId: '',
+  amountCents: 100,
+  reason: '',
+});
+
+function openCreateRefundDialog(): void {
+  createRefundForm.orderId = '';
+  createRefundForm.amountCents = 100;
+  createRefundForm.reason = '';
+  createRefundDialogVisible.value = true;
+}
+
+async function submitCreateRefund(): Promise<void> {
+  if (!createRefundForm.orderId) {
+    ElMessage.warning('请选择订单');
+    return;
+  }
+  if (!createRefundForm.amountCents || createRefundForm.amountCents < 1) {
+    ElMessage.warning('请输入有效的退款金额（分）');
+    return;
+  }
+  creatingRefund.value = true;
+  try {
+    await adminApi.createRefund({
+      orderId: createRefundForm.orderId,
+      amountCents: createRefundForm.amountCents,
+      reason: createRefundForm.reason.trim() || undefined,
+    });
+    ElMessage.success('退款已完成');
+    createRefundDialogVisible.value = false;
+    await refreshAfterRefundChange(createRefundForm.orderId);
+  } catch (error) {
+    showError(error, '发起退款失败');
+  } finally {
+    creatingRefund.value = false;
+  }
+}
+
+async function approveRefund(refund: AdminRefund): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认通过退款单 ${refund.refundNo}，退款 ${formatPrice(refund.amountCents)} 吗？`,
+      '退款审核',
+      { type: 'warning', confirmButtonText: '通过并退款', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  refundActionId.value = refund.id;
+  try {
+    await adminApi.approveRefund(refund.id);
+    ElMessage.success('退款已完成');
+    await refreshAfterRefundChange(refund.orderId);
+  } catch (error) {
+    showError(error, '审核退款失败');
+  } finally {
+    refundActionId.value = '';
+  }
+}
+
+async function rejectRefund(refund: AdminRefund): Promise<void> {
+  let reason = '';
+  try {
+    const result = await ElMessageBox.prompt(
+      `确认驳回退款单 ${refund.refundNo} 吗？可填写驳回原因。`,
+      '驳回退款',
+      {
+        confirmButtonText: '确认驳回',
+        cancelButtonText: '取消',
+        inputPlaceholder: '驳回原因（可选）',
+      },
+    );
+    reason = result.value ?? '';
+  } catch {
+    return;
+  }
+  refundActionId.value = refund.id;
+  try {
+    await adminApi.rejectRefund(refund.id, reason.trim() || undefined);
+    ElMessage.success('退款申请已驳回');
+    await refreshAfterRefundChange(refund.orderId);
+  } catch (error) {
+    showError(error, '驳回退款失败');
+  } finally {
+    refundActionId.value = '';
+  }
 }
 
 async function transitionOrder(order: AdminOrder): Promise<void> {
@@ -500,7 +725,7 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
 
 onMounted(async () => {
   await loadStores();
-  await Promise.all([loadOrders(), loadCoupons()]);
+  await Promise.all([loadOrders(), loadCoupons(), loadRefunds()]);
 });
 </script>
 
@@ -549,8 +774,18 @@ onMounted(async () => {
                 </template>
               </el-table-column>
               <el-table-column prop="sku.name" label="规格" min-width="120" />
-              <el-table-column label="价格" width="120">
-                <template #default="{ row }">{{ formatPrice(row.sku.priceCents) }}</template>
+              <el-table-column label="价格" width="130">
+                <template #default="{ row }">
+                  {{ formatPrice(row.sku.priceCents) }}
+                  <span v-if="row.sku.pricingMode === 'WEIGHT'" class="muted">/500g</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="计价方式" width="130">
+                <template #default="{ row }">
+                  <el-tag :type="row.sku.pricingMode === 'WEIGHT' ? 'warning' : 'info'">
+                    {{ row.sku.pricingMode === 'WEIGHT' ? '称重' : '计件' }}
+                  </el-tag>
+                </template>
               </el-table-column>
               <el-table-column label="状态" width="100">
                 <template #default="{ row }">
@@ -608,6 +843,13 @@ onMounted(async () => {
               </el-table-column>
               <el-table-column label="下单时间" width="190">
                 <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="支付截止时间" width="220">
+                <template #default="{ row }">
+                  <span :class="{ 'text-danger': isPayExpired(row) }">
+                    {{ payDeadlineText(row) }}
+                  </span>
+                </template>
               </el-table-column>
               <el-table-column label="支付时间" width="190">
                 <template #default="{ row }">{{ formatDateTime(row.paidAt) }}</template>
@@ -685,6 +927,76 @@ onMounted(async () => {
               </el-table-column>
             </el-table>
           </el-tab-pane>
+
+          <el-tab-pane label="售后退款" name="refunds">
+            <div class="toolbar">
+              <el-button type="primary" @click="openCreateRefundDialog">发起退款</el-button>
+              <el-button :loading="loadingRefunds" @click="loadRefunds">刷新退款单</el-button>
+            </div>
+            <el-table
+              v-loading="loadingRefunds"
+              :data="refunds"
+              row-key="id"
+              empty-text="暂无退款单"
+            >
+              <el-table-column prop="refundNo" label="退款单号" width="210" />
+              <el-table-column label="订单号" width="200">
+                <template #default="{ row }">{{ row.order.orderNo }}</template>
+              </el-table-column>
+              <el-table-column label="类型" width="130">
+                <template #default="{ row }">{{ refundTypeLabel(row.type) }}</template>
+              </el-table-column>
+              <el-table-column label="退款金额" width="110">
+                <template #default="{ row }">{{ formatPrice(row.amountCents) }}</template>
+              </el-table-column>
+              <el-table-column label="原因" min-width="180">
+                <template #default="{ row }">{{ row.reason || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="110">
+                <template #default="{ row }">
+                  <el-tag :type="refundStatusTagType(row.status)">
+                    {{ refundStatusLabel(row.status) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="申请时间" width="190">
+                <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="处理时间" width="190">
+                <template #default="{ row }">{{ formatDateTime(row.processedAt) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="170" fixed="right">
+                <template #default="{ row }">
+                  <template v-if="row.status === 'PENDING'">
+                    <el-button
+                      link
+                      type="primary"
+                      :loading="refundActionId === row.id"
+                      @click="approveRefund(row)"
+                    >
+                      通过并退款
+                    </el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      :loading="refundActionId === row.id"
+                      @click="rejectRefund(row)"
+                    >
+                      驳回
+                    </el-button>
+                  </template>
+                  <el-button
+                    v-else
+                    link
+                    type="primary"
+                    @click="openOrderDetail({ id: row.orderId } as AdminOrder)"
+                  >
+                    查看订单
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
         </el-tabs>
       </el-card>
     </el-main>
@@ -700,7 +1012,16 @@ onMounted(async () => {
         <el-form-item label="规格名称" required>
           <el-input v-model="createForm.skuName" maxlength="100" placeholder="例如：550ml/瓶" />
         </el-form-item>
-        <el-form-item label="价格（分）" required>
+        <el-form-item label="计价方式" required>
+          <el-select v-model="createForm.pricingMode" style="width: 100%">
+            <el-option label="计件（按数量）" value="PIECE" />
+            <el-option label="称重（按 500g 单价）" value="WEIGHT" />
+          </el-select>
+        </el-form-item>
+        <el-form-item
+          :label="createForm.pricingMode === 'WEIGHT' ? '价格（分/500g）' : '价格（分）'"
+          required
+        >
           <el-input-number v-model="createForm.priceCents" :min="0" :step="100" />
         </el-form-item>
         <el-form-item label="初始库存" required>
@@ -721,7 +1042,16 @@ onMounted(async () => {
         <el-form-item label="规格名称" required>
           <el-input v-model="editForm.name" maxlength="100" />
         </el-form-item>
-        <el-form-item label="价格（分）" required>
+        <el-form-item label="计价方式" required>
+          <el-select v-model="editForm.pricingMode" style="width: 100%">
+            <el-option label="计件（按数量）" value="PIECE" />
+            <el-option label="称重（按 500g 单价）" value="WEIGHT" />
+          </el-select>
+        </el-form-item>
+        <el-form-item
+          :label="editForm.pricingMode === 'WEIGHT' ? '价格（分/500g）' : '价格（分）'"
+          required
+        >
           <el-input-number v-model="editForm.priceCents" :min="0" :step="100" />
         </el-form-item>
         <el-form-item label="销售状态">
@@ -825,7 +1155,53 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <el-drawer v-model="detailVisible" title="订单详情" size="640px">
+    <el-dialog v-model="createRefundDialogVisible" title="发起退款" width="480px">
+      <el-form label-width="110px">
+        <el-form-item label="订单" required>
+          <el-select
+            v-model="createRefundForm.orderId"
+            placeholder="选择可退款订单"
+            filterable
+            style="width: 100%"
+          >
+            <el-option
+              v-for="order in orders.filter((item) =>
+                ['PAID', 'PICKING', 'DELIVERING', 'COMPLETED'].includes(item.status),
+              )"
+              :key="order.id"
+              :label="`${order.orderNo}（${statusLabel(order.status)}，实付 ${formatPrice(
+                orderPayableCents(order),
+              )}）`"
+              :value="order.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="退款金额（分）" required>
+          <el-input-number
+            v-model="createRefundForm.amountCents"
+            :min="1"
+            :step="100"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="退款原因">
+          <el-input
+            v-model="createRefundForm.reason"
+            type="textarea"
+            maxlength="500"
+            placeholder="例如：商品质量问题、客服补偿"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createRefundDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creatingRefund" @click="submitCreateRefund">
+          确认退款
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-drawer v-model="detailVisible" title="订单详情" size="760px">
       <div v-loading="loadingDetail">
         <template v-if="orderDetail">
           <el-descriptions :column="2" border>
@@ -854,6 +1230,19 @@ onMounted(async () => {
             </el-descriptions-item>
             <el-descriptions-item label="收货人">
               {{ orderDetail.receiverName }} / {{ orderDetail.receiverPhone }}
+            </el-descriptions-item>
+            <el-descriptions-item label="支付截止时间">
+              <span :class="{ 'text-danger': isPayExpired(orderDetail) }">
+                {{ formatDateTime(orderDetail.payExpireAt) }}
+              </span>
+              <el-tag
+                v-if="orderDetail.status === 'PENDING_PAYMENT'"
+                size="small"
+                :type="isPayExpired(orderDetail) ? 'danger' : 'warning'"
+                style="margin-left: 8px"
+              >
+                {{ isPayExpired(orderDetail) ? '已超时' : '待支付' }}
+              </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="支付时间">
               {{ formatDateTime(orderDetail.paidAt) }}
@@ -885,14 +1274,111 @@ onMounted(async () => {
 
           <h4 class="section-title">商品明细</h4>
           <el-table :data="orderDetail.items" size="small">
-            <el-table-column prop="productName" label="商品" />
-            <el-table-column prop="skuName" label="规格" />
-            <el-table-column label="单价" width="90">
-              <template #default="{ row }">{{ formatPrice(row.unitPriceCents) }}</template>
+            <el-table-column prop="productName" label="商品" min-width="130" />
+            <el-table-column prop="skuName" label="规格" min-width="90" />
+            <el-table-column label="单价" width="100">
+              <template #default="{ row }">
+                {{ formatPrice(row.unitPriceCents) }}
+                <span v-if="row.pricingMode === 'WEIGHT'" class="muted">/500g</span>
+              </template>
             </el-table-column>
-            <el-table-column prop="quantity" label="数量" width="70" />
-            <el-table-column label="小计" width="90">
-              <template #default="{ row }">{{ formatPrice(row.subtotalCents) }}</template>
+            <el-table-column label="计价" width="78">
+              <template #default="{ row }">{{ row.pricingMode === 'WEIGHT' ? '称重' : '计件' }}</template>
+            </el-table-column>
+            <el-table-column prop="quantity" label="数量" width="60" />
+            <el-table-column label="重量 / 实称" width="230">
+              <template #default="{ row }">
+                <template v-if="row.pricingMode === 'WEIGHT'">
+                  <div class="muted">预估 {{ row.estimatedWeightGrams }}g</div>
+                  <template v-if="row.actualWeightGrams != null">
+                    <div>实称 {{ row.actualWeightGrams }}g</div>
+                  </template>
+                  <template v-else-if="orderDetail.status === 'PICKING'">
+                    <div class="weight-editor">
+                      <el-input-number
+                        v-model="weightInputs[row.id]"
+                        :min="1"
+                        :max="100000"
+                        :step="10"
+                        size="small"
+                        controls-position="right"
+                      />
+                      <el-button
+                        link
+                        type="primary"
+                        :loading="weighingItemId === row.id"
+                        @click="submitActualWeight(row)"
+                      >
+                        结算
+                      </el-button>
+                    </div>
+                  </template>
+                  <div v-else class="muted">尚未录入实称</div>
+                </template>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="小计" width="110">
+              <template #default="{ row }">
+                <template v-if="row.actualSubtotalCents != null">
+                  <div>{{ formatPrice(row.actualSubtotalCents) }}</div>
+                  <div class="muted">预估 {{ formatPrice(row.subtotalCents) }}</div>
+                </template>
+                <template v-else>{{ formatPrice(row.subtotalCents) }}</template>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <template v-if="orderDetail.supplements.length > 0">
+            <h4 class="section-title">称重补差</h4>
+            <el-table :data="orderDetail.supplements" size="small">
+              <el-table-column prop="chargeNo" label="补差单号" min-width="180" />
+              <el-table-column label="补差金额" width="100">
+                <template #default="{ row }">{{ formatPrice(row.amountCents) }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="row.status === 'PAID' ? 'success' : 'warning'">
+                    {{ row.status === 'PAID' ? '已收款' : '待收款' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="providerTransactionId" label="收款交易号" min-width="180" />
+              <el-table-column label="操作" width="140">
+                <template #default="{ row }">
+                  <el-button
+                    v-if="row.status === 'PENDING_PAYMENT'"
+                    link
+                    type="primary"
+                    :loading="collectingChargeId === row.id"
+                    @click="collectSupplement(row)"
+                  >
+                    收取补差（Mock）
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
+
+          <h4 class="section-title">退款记录</h4>
+          <el-table :data="orderDetail.refundOrders" size="small" empty-text="暂无退款记录">
+            <el-table-column prop="refundNo" label="退款单号" min-width="180" />
+            <el-table-column label="类型" width="100">
+              <template #default="{ row }">{{ refundTypeLabel(row.type) }}</template>
+            </el-table-column>
+            <el-table-column label="金额" width="90">
+              <template #default="{ row }">{{ formatPrice(row.amountCents) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="95">
+              <template #default="{ row }">
+                <el-tag size="small" :type="refundStatusTagType(row.status)">
+                  {{ refundStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="reason" label="原因" min-width="150" />
+            <el-table-column label="时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
             </el-table-column>
           </el-table>
 
@@ -984,5 +1470,16 @@ onMounted(async () => {
   margin: 20px 0 10px;
   font-size: 14px;
   font-weight: 600;
+}
+
+.weight-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.text-danger {
+  color: var(--el-color-danger);
 }
 </style>

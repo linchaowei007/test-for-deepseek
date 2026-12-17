@@ -1,7 +1,7 @@
-import { Text, View } from '@tarojs/components';
+import { Input, Text, View } from '@tarojs/components';
 import Taro, { useLoad, useRouter } from '@tarojs/taro';
 import { useState } from 'react';
-import { formatPrice } from '@supermarket/shared';
+import { calculateWeightPriceCents, formatPrice } from '@supermarket/shared';
 import { getErrorMessage } from '../../api/http';
 import { getDefaultStoreId, getStorefront } from '../../api/shop';
 import type { StoreInfo, StorefrontProduct } from '../../api/types';
@@ -17,6 +17,7 @@ export default function ProductPage() {
   const [product, setProduct] = useState<StorefrontProduct | null>(null);
   const [skuId, setSkuId] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [estimatedWeightGrams, setEstimatedWeightGrams] = useState('500');
   const [cartCount, setCartCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -35,6 +36,7 @@ export default function ProductPage() {
           found.skus.find((sku) => sku.availableStock > 0) ?? found.skus[0];
         setSkuId(preferred?.id ?? '');
         setQuantity(1);
+        setEstimatedWeightGrams('500');
       }
     } catch (err) {
       setError(getErrorMessage(err, '加载商品详情失败'));
@@ -50,11 +52,25 @@ export default function ProductPage() {
 
   const selectedSku = product?.skus.find((sku) => sku.id === skuId) ?? null;
   const maxQuantity = selectedSku?.availableStock ?? 0;
-  const canAdd = Boolean(store?.isOpen && selectedSku && maxQuantity > 0);
+  const isWeighed = selectedSku?.pricingMode === 'WEIGHT';
+  const parsedWeight = Number(estimatedWeightGrams);
+  const validWeight =
+    !isWeighed ||
+    (Number.isInteger(parsedWeight) && parsedWeight >= 1 && parsedWeight <= 100_000);
+  const canAdd = Boolean(store?.isOpen && selectedSku && maxQuantity > 0 && validWeight);
+  const estimatedTotalCents =
+    selectedSku == null
+      ? null
+      : isWeighed
+        ? validWeight
+          ? calculateWeightPriceCents(selectedSku.priceCents, parsedWeight)
+          : null
+        : selectedSku.priceCents * quantity;
 
   function changeSku(nextSkuId: string): void {
     setSkuId(nextSkuId);
     setQuantity(1);
+    setEstimatedWeightGrams('500');
   }
 
   function changeQuantity(delta: number): void {
@@ -82,15 +98,34 @@ export default function ProductPage() {
       void Taro.showToast({ title: '该规格已售罄', icon: 'none' });
       return;
     }
-    addToCart(
-      {
-        skuId: selectedSku.id,
-        productName: product.name,
-        skuName: selectedSku.name,
-        unitPriceCents: selectedSku.priceCents,
-      },
-      quantity,
-    );
+    if (isWeighed) {
+      if (!validWeight) {
+        void Taro.showToast({ title: '请输入 1-100000 克的有效预估重量', icon: 'none' });
+        return;
+      }
+      addToCart(
+        {
+          skuId: selectedSku.id,
+          productName: product.name,
+          skuName: selectedSku.name,
+          unitPriceCents: selectedSku.priceCents,
+          pricingMode: 'WEIGHT',
+          estimatedWeightGrams: parsedWeight,
+        },
+        1,
+      );
+    } else {
+      addToCart(
+        {
+          skuId: selectedSku.id,
+          productName: product.name,
+          skuName: selectedSku.name,
+          unitPriceCents: selectedSku.priceCents,
+          pricingMode: 'PIECE',
+        },
+        quantity,
+      );
+    }
     setCartCount(getCartCount());
     void Taro.showToast({ title: '已加入购物车', icon: 'success' });
   }
@@ -141,7 +176,10 @@ export default function ProductPage() {
                   onClick={() => changeSku(sku.id)}
                 >
                   <View>{sku.name}</View>
-                  <View className='sku-chip__price'>{formatPrice(sku.priceCents)}</View>
+                  <View className='sku-chip__price'>
+                    {formatPrice(sku.priceCents)}
+                    {sku.pricingMode === 'WEIGHT' ? '/500g' : ''}
+                  </View>
                   <View className='muted'>
                     {sku.availableStock > 0 ? `库存 ${sku.availableStock}` : '已售罄'}
                   </View>
@@ -151,25 +189,47 @@ export default function ProductPage() {
 
             <View className='divider' />
 
-            <View className='row-between'>
-              <View className='subtitle'>数量</View>
-              <View className='quantity'>
-                <View className='quantity__btn' onClick={() => changeQuantity(-1)}>
-                  <Text>-</Text>
+            {isWeighed ? (
+              <>
+                <View className='row-between'>
+                  <View className='subtitle'>预估重量（克）</View>
+                  <View className='weight-input-row'>
+                    <Input
+                      className='input weight-input'
+                      type='number'
+                      value={estimatedWeightGrams}
+                      maxlength={6}
+                      placeholder='例如 500'
+                      onInput={(event) => setEstimatedWeightGrams(event.detail.value)}
+                    />
+                    <Text className='muted'>克</Text>
+                  </View>
                 </View>
-                <Text className='quantity__value'>{quantity}</Text>
-                <View className='quantity__btn' onClick={() => changeQuantity(1)}>
-                  <Text>+</Text>
+                <View className='muted' style={{ marginTop: '12rpx' }}>
+                  按预估重量收款，出库按实际称重多退少补
+                </View>
+              </>
+            ) : (
+              <View className='row-between'>
+                <View className='subtitle'>数量</View>
+                <View className='quantity'>
+                  <View className='quantity__btn' onClick={() => changeQuantity(-1)}>
+                    <Text>-</Text>
+                  </View>
+                  <Text className='quantity__value'>{quantity}</Text>
+                  <View className='quantity__btn' onClick={() => changeQuantity(1)}>
+                    <Text>+</Text>
+                  </View>
                 </View>
               </View>
-            </View>
+            )}
           </View>
 
           <View className='bottom-bar'>
             <View>
-              <View className='muted'>合计</View>
+              <View className='muted'>{isWeighed ? '预估合计' : '合计'}</View>
               <View className='price' style={{ fontSize: '36rpx' }}>
-                {selectedSku ? formatPrice(selectedSku.priceCents * quantity) : '-'}
+                {estimatedTotalCents == null ? '-' : formatPrice(estimatedTotalCents)}
               </View>
             </View>
             <View
