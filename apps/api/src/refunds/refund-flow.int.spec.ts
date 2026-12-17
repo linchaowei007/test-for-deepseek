@@ -453,6 +453,53 @@ describe('Refund flow (integration)', () => {
     }
   });
 
+  it('creates a separate late-payment refund for each distinct transaction id', async () => {
+    const order = await createPieceOrder(2);
+    await ordersService.cancelOrder(customerId, order.id);
+
+    const firstPayload = {
+      orderNo: order.orderNo,
+      transactionId: `late-tx-a-${Date.now()}`,
+      amountCents: 200,
+    };
+    const secondPayload = {
+      orderNo: order.orderNo,
+      transactionId: `late-tx-b-${Date.now()}`,
+      amountCents: 200,
+    };
+
+    const first = await paymentsService.handleWechatCallback(
+      firstPayload,
+      wechatPayService.computeMockSignature(firstPayload),
+    );
+    const second = await paymentsService.handleWechatCallback(
+      secondPayload,
+      wechatPayService.computeMockSignature(secondPayload),
+    );
+
+    expect(first.autoRefundNo).toMatch(/^RF/);
+    expect(second.autoRefundNo).toMatch(/^RF/);
+    expect(second.autoRefundNo).not.toBe(first.autoRefundNo);
+    expect(await prisma.payment.count({ where: { orderId: order.id } })).toBe(2);
+
+    const refunds = await prisma.refundOrder.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(refunds).toHaveLength(2);
+    expect(refunds.map((refund) => refund.sourceTransactionId).sort()).toEqual(
+      [firstPayload.transactionId, secondPayload.transactionId].sort(),
+    );
+    expect(
+      refunds.every(
+        (refund) =>
+          refund.type === RefundType.LATE_PAYMENT &&
+          refund.status === RefundStatus.SUCCESS &&
+          refund.amountCents === 200,
+      ),
+    ).toBe(true);
+  });
+
   it('auto-refunds a payment callback that arrives after order cancellation', async () => {
     const order = await createPieceOrder(2);
     await ordersService.cancelOrder(customerId, order.id);

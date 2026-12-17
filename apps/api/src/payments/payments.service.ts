@@ -120,6 +120,7 @@ export class PaymentsService {
             order,
             amountCents: input.amountCents,
             reason: `订单取消或超时后支付到账，自动退款(${input.transactionId})`,
+            transactionId: input.transactionId,
           });
           return {
             result: {

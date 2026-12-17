@@ -256,7 +256,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 
 处理规则：验签失败返回 `PAYMENT_FAILED`；交易号唯一且幂等（重复回调返回原结果 `idempotent: true`）；校验支付金额与订单应付金额一致（`totalCents - discountCents`）；`PENDING_PAYMENT` 可流转为 `PAID`，并写入 `order_status_log`；支付成功后调用 `CouponService.redeemForOrder` 将锁定优惠券核销为 `USED` 并记录 `usedOrderId` / `usedAt`，核销失败则整个支付事务回滚。
 
-迟到支付兜底：微信回调到达时若订单已因取消或超时变为 `CANCELLED`，不能拒绝已到账的支付；服务端会记录 `Payment` 与状态日志（备注“订单取消后支付到账，自动发起退款”），并创建 `type = LATE_PAYMENT` 的退款单自动走退款流程，订单保持 `CANCELLED`，响应额外返回 `autoRefundNo`。同一交易号重复回调仍幂等返回 `idempotent: true`，不会重复生成退款单。
+迟到支付兜底：微信回调到达时若订单已因取消或超时变为 `CANCELLED`，不能拒绝已到账的支付；服务端会记录 `Payment` 与状态日志（备注“订单取消后支付到账，自动发起退款”），并创建 `type = LATE_PAYMENT` 的退款单自动走退款流程，订单保持 `CANCELLED`，响应额外返回 `autoRefundNo`。退款单通过 `sourceTransactionId` 关联来源支付交易号：同一交易号重复回调仍幂等返回 `idempotent: true`，不会重复生成退款单；同一已取消订单收到多笔不同交易号的迟到支付时，每笔分别生成对应的自动退款单。
 
 响应 `data`：
 

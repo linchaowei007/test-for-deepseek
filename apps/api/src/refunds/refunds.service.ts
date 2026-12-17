@@ -72,6 +72,7 @@ export interface CreatePendingRefundInput {
   amountCents: number;
   reason?: string | null;
   fromStatus: OrderStatus;
+  sourceTransactionId?: string | null;
 }
 
 function generateRefundNo(now: Date = new Date()): string {
@@ -194,14 +195,16 @@ export class RefundService {
     if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) {
       throw new AppError(ErrorCode.VALIDATION_ERROR, '退款金额必须是正整数分', 400);
     }
-    const paidCents = this.paidCents(input.order);
-    const committed = await this.committedRefundCents(tx, input.order.id);
-    if (input.amountCents > paidCents - committed) {
-      throw new AppError(
-        ErrorCode.REFUND_AMOUNT_EXCEEDED,
-        `退款金额超过订单剩余可退金额（最多可退 ${Math.max(0, paidCents - committed)} 分）`,
-        400,
-      );
+    if (input.type !== RefundType.LATE_PAYMENT) {
+      const paidCents = this.paidCents(input.order);
+      const committed = await this.committedRefundCents(tx, input.order.id);
+      if (input.amountCents > paidCents - committed) {
+        throw new AppError(
+          ErrorCode.REFUND_AMOUNT_EXCEEDED,
+          `退款金额超过订单剩余可退金额（最多可退 ${Math.max(0, paidCents - committed)} 分）`,
+          400,
+        );
+      }
     }
 
     return tx.refundOrder.create({
@@ -215,6 +218,7 @@ export class RefundService {
         amountCents: input.amountCents,
         reason: input.reason ?? null,
         fromStatus: input.fromStatus,
+        sourceTransactionId: input.sourceTransactionId ?? null,
       },
       include: refundOrderInclude,
     });
@@ -226,10 +230,15 @@ export class RefundService {
       order: Pick<Prisma.OrderGetPayload<object>, 'id' | 'customerId' | 'totalCents' | 'discountCents'>;
       amountCents: number;
       reason: string;
+      transactionId: string;
     },
   ): Promise<RefundOrderWithOrder> {
     const existing = await tx.refundOrder.findFirst({
-      where: { orderId: input.order.id, type: RefundType.LATE_PAYMENT },
+      where: {
+        orderId: input.order.id,
+        type: RefundType.LATE_PAYMENT,
+        sourceTransactionId: input.transactionId,
+      },
       include: refundOrderInclude,
     });
     if (existing) {
@@ -241,6 +250,7 @@ export class RefundService {
       amountCents: input.amountCents,
       reason: input.reason,
       fromStatus: OrderStatus.CANCELLED,
+      sourceTransactionId: input.transactionId,
     });
   }
 

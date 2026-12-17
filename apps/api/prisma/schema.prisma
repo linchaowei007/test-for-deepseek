@@ -253,8 +253,9 @@ model RefundOrder {
   status           RefundStatus @default(PENDING)
   amountCents      Int          @map("amount_cents")
   reason           String?      @db.Text
-  fromStatus       OrderStatus  @map("from_status")
-  providerRefundNo String?      @unique @map("provider_refund_no")
+  fromStatus             OrderStatus  @map("from_status")
+  sourceTransactionId    String?      @unique @map("source_transaction_id")
+  providerRefundNo       String?      @unique @map("provider_refund_no")
   createdAt        DateTime     @default(now()) @map("created_at")
   updatedAt        DateTime     @updatedAt @map("updated_at")
   processedAt      DateTime?    @map("processed_at")
