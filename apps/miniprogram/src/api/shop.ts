@@ -1,5 +1,7 @@
 import { request } from './http';
 import type {
+  Address,
+  AddressPayload,
   AvailableCoupon,
   CreateOrderPayload,
   CustomerRefundPayload,
@@ -9,6 +11,7 @@ import type {
   PayResult,
   QuoteResponse,
   RefundRecord,
+  ReverseGeocodeResult,
   StoreInfo,
   StorefrontResponse,
 } from './types';
@@ -107,5 +110,52 @@ export async function listMyCoupons(): Promise<MyCoupon[]> {
 export async function claimCoupon(couponId: string): Promise<MyCoupon> {
   return request<MyCoupon>(`/coupons/${encodeURIComponent(couponId)}/claim`, {
     method: 'POST',
+  });
+}
+
+export async function listAddresses(): Promise<Address[]> {
+  return request<Address[]>('/addresses');
+}
+
+export async function getAddress(addressId: string): Promise<Address> {
+  return request<Address>(`/addresses/${encodeURIComponent(addressId)}`);
+}
+
+export async function createAddress(payload: AddressPayload): Promise<Address> {
+  return request<Address>('/addresses', {
+    method: 'POST',
+    data: payload,
+  });
+}
+
+export async function updateAddress(
+  addressId: string,
+  payload: Partial<AddressPayload>,
+): Promise<Address> {
+  return request<Address>(`/addresses/${encodeURIComponent(addressId)}`, {
+    method: 'PATCH',
+    data: payload,
+  });
+}
+
+export async function deleteAddress(addressId: string): Promise<{ id: string }> {
+  return request<{ id: string }>(`/addresses/${encodeURIComponent(addressId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function setDefaultAddress(addressId: string): Promise<Address> {
+  return request<Address>(`/addresses/${encodeURIComponent(addressId)}/default`, {
+    method: 'POST',
+  });
+}
+
+export async function reverseGeocode(
+  latitude: number,
+  longitude: number,
+): Promise<ReverseGeocodeResult> {
+  return request<ReverseGeocodeResult>('/geo/reverse', {
+    method: 'POST',
+    data: { latitude, longitude },
   });
 }

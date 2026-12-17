@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AddressesModule } from './addresses/addresses.module';
 import { AuthModule } from './auth/auth.module';
 import { CartModule } from './cart/cart.module';
 import { CatalogModule } from './catalog/catalog.module';
@@ -25,6 +26,7 @@ import { StoresModule } from './stores/stores.module';
     OrdersModule,
     RefundsModule,
     PaymentsModule,
+    AddressesModule,
   ],
   controllers: [HealthController],
 })

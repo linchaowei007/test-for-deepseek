@@ -29,3 +29,16 @@
 .checkout-coupon--disabled {
   opacity: 0.55;
 }
+
+.checkout-address__head {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.checkout-address__detail {
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  line-height: 1.5;
+  color: #374151;
+}

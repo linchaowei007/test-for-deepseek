@@ -7,7 +7,10 @@ export default defineAppConfig({
     'pages/coupons/index',
     'pages/orders/index',
     'pages/order-detail/index',
+    'pages/addresses/index',
+    'pages/address-edit/index',
   ],
+  requiredPrivateInfos: ['chooseLocation'],
   window: {
     backgroundTextStyle: 'light',
     navigationBarBackgroundColor: '#ffffff',

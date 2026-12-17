@@ -142,8 +142,31 @@ model Customer {
   customerCoupons CustomerCoupon[]
   refundOrders    RefundOrder[]
   supplements     SupplementCharge[]
+  addresses       Address[]
 
   @@map("customers")
+}
+
+model Address {
+  id            String    @id @default(cuid())
+  customerId    String    @map("customer_id")
+  receiverName  String    @map("receiver_name")
+  receiverPhone String    @map("receiver_phone")
+  province      String
+  city          String
+  district      String
+  detail        String    @db.Text
+  latitude      Float
+  longitude     Float
+  isDefault     Boolean   @default(false) @map("is_default")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  deletedAt     DateTime? @map("deleted_at")
+
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([customerId, deletedAt])
+  @@map("addresses")
 }
 
 model Order {

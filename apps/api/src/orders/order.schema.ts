@@ -7,19 +7,27 @@ export const orderItemSchema = z.strictObject({
   estimatedWeightGrams: z.number().int().min(1).max(100_000).optional(),
 });
 
-export const createOrderSchema = z.strictObject({
-  storeId: z.string().min(1),
-  items: z.array(orderItemSchema).min(1).max(100),
-  address: z.strictObject({
-    receiverName: z.string().trim().min(1).max(50),
-    receiverPhone: z.string().trim().regex(/^1\d{10}$/, '手机号格式不正确'),
-    detail: z.string().trim().min(1).max(200),
-    latitude: z.number().min(-90).max(90),
-    longitude: z.number().min(-180).max(180),
-  }),
-  remark: z.string().trim().max(200).optional(),
-  customerCouponId: z.string().min(1).optional(),
+export const inlineOrderAddressSchema = z.strictObject({
+  receiverName: z.string().trim().min(1).max(50),
+  receiverPhone: z.string().trim().regex(/^1\d{10}$/, '手机号格式不正确'),
+  detail: z.string().trim().min(1).max(200),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
 });
+
+export const createOrderSchema = z
+  .strictObject({
+    storeId: z.string().min(1),
+    items: z.array(orderItemSchema).min(1).max(100),
+    address: inlineOrderAddressSchema.optional(),
+    addressId: z.string().trim().min(1).optional(),
+    remark: z.string().trim().max(200).optional(),
+    customerCouponId: z.string().min(1).optional(),
+  })
+  .refine((value) => Boolean(value.address) !== Boolean(value.addressId), {
+    message: '收货地址必须二选一：提供 address 或 addressId',
+    path: ['address'],
+  });
 
 export type CreateOrderDto = z.infer<typeof createOrderSchema>;
 

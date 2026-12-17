@@ -1,6 +1,7 @@
 import { OrderStatus as PrismaOrderStatus, PricingMode, Prisma } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode, type OrderStatus } from '@supermarket/shared';
+import { formatFullAddress } from '../addresses/address.util';
 import { normalizeItems } from '../cart/pricing';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
@@ -66,13 +67,14 @@ export class OrdersService {
         if (!store.isOpen) {
           throw new AppError(ErrorCode.STORE_CLOSED, '门店休息中', 409);
         }
+        const address = await this.resolveOrderAddress(tx, customerId, input);
         if (
           !isWithinDeliveryRange(
             store.latitude,
             store.longitude,
             store.deliveryRadiusKm,
-            input.address.latitude,
-            input.address.longitude,
+            address.latitude,
+            address.longitude,
           )
         ) {
           throw new AppError(ErrorCode.OUT_OF_DELIVERY_RANGE, '配送地址超出配送范围', 400);
@@ -104,11 +106,11 @@ export class OrdersService {
             couponTitle: couponPreview?.title ?? null,
             couponThresholdCents: couponPreview?.thresholdCents ?? null,
             couponDiscountCents: couponPreview?.couponDiscountCents ?? null,
-            receiverName: input.address.receiverName,
-            receiverPhone: input.address.receiverPhone,
-            addressDetail: input.address.detail,
-            latitude: input.address.latitude,
-            longitude: input.address.longitude,
+            receiverName: address.receiverName,
+            receiverPhone: address.receiverPhone,
+            addressDetail: address.detail,
+            latitude: address.latitude,
+            longitude: address.longitude,
             remark: input.remark ?? null,
             idempotencyKey,
             payExpireAt: new Date(now.getTime() + getOrderPaymentTimeoutMs()),
@@ -394,6 +396,38 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
+  }
+
+  private async resolveOrderAddress(
+    tx: Prisma.TransactionClient,
+    customerId: string,
+    input: CreateOrderDto,
+  ): Promise<{
+    receiverName: string;
+    receiverPhone: string;
+    detail: string;
+    latitude: number;
+    longitude: number;
+  }> {
+    if (input.addressId) {
+      const saved = await tx.address.findFirst({
+        where: { id: input.addressId, customerId, deletedAt: null },
+      });
+      if (!saved) {
+        throw new AppError(ErrorCode.NOT_FOUND, '收货地址不存在', 404);
+      }
+      return {
+        receiverName: saved.receiverName,
+        receiverPhone: saved.receiverPhone,
+        detail: formatFullAddress(saved),
+        latitude: saved.latitude,
+        longitude: saved.longitude,
+      };
+    }
+    if (!input.address) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, '请提供收货地址或 addressId', 400);
+    }
+    return input.address;
   }
 
   private findByCustomerAndKey(

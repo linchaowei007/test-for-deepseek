@@ -162,15 +162,55 @@ export interface OrderDetail extends OrderSummary {
 export interface CreateOrderPayload {
   storeId: string;
   items: Array<{ skuId: string; quantity: number; estimatedWeightGrams?: number }>;
-  address: {
+  address?: {
     receiverName: string;
     receiverPhone: string;
     detail: string;
     latitude: number;
     longitude: number;
   };
+  addressId?: string;
   remark?: string;
   customerCouponId?: string;
+}
+
+export interface Address {
+  id: string;
+  customerId: string;
+  receiverName: string;
+  receiverPhone: string;
+  province: string;
+  city: string;
+  district: string;
+  detail: string;
+  fullAddress: string;
+  latitude: number;
+  longitude: number;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AddressPayload {
+  receiverName: string;
+  receiverPhone: string;
+  province: string;
+  city: string;
+  district: string;
+  detail: string;
+  latitude: number;
+  longitude: number;
+  isDefault?: boolean;
+}
+
+export interface ReverseGeocodeResult {
+  province: string;
+  city: string;
+  district: string;
+  detail: string;
+  formattedAddress: string;
+  latitude: number;
+  longitude: number;
 }
 
 export interface CustomerRefundPayload {

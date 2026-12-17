@@ -1,13 +1,15 @@
-import { Input, Text, Textarea, View } from '@tarojs/components';
+import { Text, Textarea, View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useRef, useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
 import { getErrorMessage } from '../../api/http';
-import { createOrder, getDefaultStore, listMyCoupons, mockPay, quoteCart } from '../../api/shop';
-import type { MyCoupon, QuoteResponse, StoreInfo } from '../../api/types';
+import { createOrder, getDefaultStore, listAddresses, listMyCoupons, mockPay, quoteCart } from '../../api/shop';
+import type { Address, MyCoupon, QuoteResponse, StoreInfo } from '../../api/types';
 import { clearCart, getCart, type CartItem } from '../../cart';
 import { formatDateTime } from '../../utils/format';
 import './index.scss';
+
+const SELECTED_ADDRESS_KEY = 'supermarket_selected_address_id';
 
 function newIdempotencyKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -38,11 +40,12 @@ export default function CheckoutPage() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const [receiverName, setReceiverName] = useState('');
-  const [receiverPhone, setReceiverPhone] = useState('');
-  const [detail, setDetail] = useState('');
+  const [addresses, setAddresses] = useState<Address[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState('');
   const [remark, setRemark] = useState('');
   const idempotencyKey = useRef('');
+
+  const selectedAddress = addresses.find((address) => address.id === selectedAddressId) ?? null;
 
   async function load(): Promise<void> {
     const cartItems = getCart();
@@ -56,9 +59,10 @@ export default function CheckoutPage() {
     try {
       const storeInfo = await getDefaultStore();
       setStore(storeInfo);
-      const [result, myCoupons] = await Promise.all([
+      const [result, myCoupons, addressList] = await Promise.all([
         quoteCart(storeInfo.id, cartItems.map(toQuoteItem)),
         listMyCoupons(),
+        listAddresses(),
       ]);
       setQuote(result);
       setSelectedCouponId('');
@@ -67,6 +71,21 @@ export default function CheckoutPage() {
           (coupon) => coupon.status === 'AVAILABLE' && !coupon.expired && !coupon.notStarted,
         ),
       );
+      setAddresses(addressList);
+      let storedSelectedId = '';
+      try {
+        const stored = Taro.getStorageSync(SELECTED_ADDRESS_KEY);
+        storedSelectedId = typeof stored === 'string' ? stored : '';
+        Taro.removeStorageSync(SELECTED_ADDRESS_KEY);
+      } catch {
+        storedSelectedId = '';
+      }
+      const nextAddress =
+        addressList.find((address) => address.id === storedSelectedId) ??
+        addressList.find((address) => address.isDefault) ??
+        addressList[0] ??
+        null;
+      setSelectedAddressId(nextAddress?.id ?? '');
     } catch (err) {
       setError(getErrorMessage(err, '获取订单报价失败'));
     } finally {
@@ -106,19 +125,8 @@ export default function CheckoutPage() {
     if (submitting || !store || !quote || items.length === 0) {
       return;
     }
-    const trimmedName = receiverName.trim();
-    const trimmedPhone = receiverPhone.trim();
-    const trimmedDetail = detail.trim();
-    if (!trimmedName) {
-      void Taro.showToast({ title: '请填写收货人', icon: 'none' });
-      return;
-    }
-    if (!/^1\d{10}$/.test(trimmedPhone)) {
-      void Taro.showToast({ title: '请填写正确的手机号', icon: 'none' });
-      return;
-    }
-    if (!trimmedDetail) {
-      void Taro.showToast({ title: '请填写收货地址', icon: 'none' });
+    if (!selectedAddress) {
+      void Taro.showToast({ title: '请选择收货地址', icon: 'none' });
       return;
     }
 
@@ -130,13 +138,7 @@ export default function CheckoutPage() {
         {
           storeId: store.id,
           items: items.map(toQuoteItem),
-          address: {
-            receiverName: trimmedName,
-            receiverPhone: trimmedPhone,
-            detail: trimmedDetail,
-            latitude: store.latitude,
-            longitude: store.longitude,
-          },
+          addressId: selectedAddress.id,
           remark: remark.trim() || undefined,
           customerCouponId: selectedCouponId || undefined,
         },
@@ -210,41 +212,29 @@ export default function CheckoutPage() {
             </View>
           ) : null}
 
+          <View
+            className='card'
+            onClick={() => void Taro.navigateTo({ url: '/pages/addresses/index?select=1' })}
+          >
+            <View className='row-between' style={{ marginBottom: '16rpx' }}>
+              <Text className='title'>收货地址</Text>
+              <Text className='muted'>{selectedAddress ? '切换地址' : '选择/新增地址'}</Text>
+            </View>
+            {selectedAddress ? (
+              <>
+                <View className='checkout-address__head'>
+                  <Text className='subtitle'>{selectedAddress.receiverName}</Text>
+                  <Text className='muted'>{selectedAddress.receiverPhone}</Text>
+                  {selectedAddress.isDefault ? <Text className='tag'>默认</Text> : null}
+                </View>
+                <View className='checkout-address__detail'>{selectedAddress.fullAddress}</View>
+              </>
+            ) : (
+              <View className='muted'>还没有收货地址，点击这里新增并选择</View>
+            )}
+          </View>
+
           <View className='card'>
-            <View className='title' style={{ marginBottom: '20rpx' }}>
-              收货信息
-            </View>
-            <View className='field'>
-              <View className='field__label'>收货人</View>
-              <Input
-                className='input'
-                value={receiverName}
-                maxlength={50}
-                placeholder='请输入收货人姓名'
-                onInput={(event) => setReceiverName(event.detail.value)}
-              />
-            </View>
-            <View className='field'>
-              <View className='field__label'>手机号</View>
-              <Input
-                className='input'
-                type='number'
-                value={receiverPhone}
-                maxlength={11}
-                placeholder='请输入 11 位手机号'
-                onInput={(event) => setReceiverPhone(event.detail.value)}
-              />
-            </View>
-            <View className='field'>
-              <View className='field__label'>详细地址</View>
-              <Input
-                className='input'
-                value={detail}
-                maxlength={200}
-                placeholder='例如：演示路 2 号 1 单元 101'
-                onInput={(event) => setDetail(event.detail.value)}
-              />
-            </View>
             <View className='field'>
               <View className='field__label'>备注（可选）</View>
               <Textarea
@@ -257,8 +247,7 @@ export default function CheckoutPage() {
             </View>
             {store ? (
               <View className='muted'>
-                演示环境默认使用门店坐标（{store.latitude}, {store.longitude}）作为配送位置，确保在{' '}
-                {store.deliveryRadiusKm} km 配送范围内。
+                当前门店：{store.name}（{store.address}），配送范围 {store.deliveryRadiusKm} km。
               </View>
             ) : null}
           </View>

@@ -162,6 +162,43 @@
 
 使用优惠券时 `coupon` 返回 `{ customerCouponId, couponId, title, thresholdCents, couponDiscountCents, discountCents }`，`payableCents = totalCents - discountCents`。
 
+### 收货地址接口（顾客端）
+
+均需要顾客登录态，仅操作当前顾客自己的地址；访问他人地址或已软删除地址统一返回 `404 NOT_FOUND`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/addresses` | 我的地址列表，默认地址优先，其次按更新时间倒序 |
+| POST | `/api/v1/addresses` | 新增地址；首个地址自动设为默认，显式 `isDefault: true` 会取消其他默认地址 |
+| GET | `/api/v1/addresses/:addressId` | 地址详情 |
+| PATCH | `/api/v1/addresses/:addressId` | 修改地址字段（至少传一个字段）；`isDefault: true` 时保证默认地址唯一 |
+| DELETE | `/api/v1/addresses/:addressId` | 软删除地址（写入 `deletedAt` 并取消默认标记） |
+| POST | `/api/v1/addresses/:addressId/default` | 设为默认地址，同一顾客始终最多一个默认地址 |
+
+新增/修改请求体字段：
+
+```json
+{
+  "receiverName": "张三",
+  "receiverPhone": "13800138000",
+  "province": "北京市",
+  "city": "北京市",
+  "district": "东城区",
+  "detail": "演示路 2 号 1 单元 101",
+  "latitude": 39.9097,
+  "longitude": 116.3975,
+  "isDefault": true
+}
+```
+
+响应地址包含 `id`、`customerId`、收件人信息、省市区、`detail`、完整地址 `fullAddress`、坐标、`isDefault`、`createdAt`、`updatedAt`。默认地址切换在事务内锁定顾客并在设置新默认前取消旧默认，避免同一顾客出现多个默认地址。
+
+### POST /api/v1/geo/reverse
+
+需要顾客登录态，调用腾讯位置服务逆地址解析，入参 `{ "latitude": 39.9097, "longitude": 116.3975 }`，返回 `{ province, city, district, detail, formattedAddress, latitude, longitude }`。
+
+本地开发设置 `TENCENT_MAP_MOCK=true` 或未配置 `TENCENT_MAP_KEY` 时走 Mock，固定返回 `北京市 / 北京市 / 东城区 / 演示路 2 号`（`formattedAddress = 北京市东城区演示路 2 号`）并回显传入坐标。真实调用封装在 `apps/api/src/integrations/tencent-map/`，配置 `TENCENT_MAP_KEY` 且关闭 Mock 后请求腾讯地图逆地址解析接口；第三方失败返回 `502 INTERNAL_ERROR`。
+
 ### POST /api/v1/orders
 
 需要顾客登录态，且必须携带请求头 `Idempotency-Key`（同一顾客下幂等，重复提交返回同一订单）。
@@ -175,24 +212,23 @@
     { "skuId": "cuid", "quantity": 2 },
     { "skuId": "cuid2", "quantity": 1, "estimatedWeightGrams": 650 }
   ],
-  "address": {
-    "receiverName": "张三",
-    "receiverPhone": "13800138000",
-    "detail": "演示路 2 号",
-    "latitude": 39.9097,
-    "longitude": 116.3975
-  },
+  "addressId": "address-cuid",
   "remark": "可选备注",
   "customerCouponId": "customer-coupon-cuid"
 }
 ```
+
+收货地址支持两种方式二选一（同时提供或都不提供返回 `400 VALIDATION_ERROR`）：
+
+- `addressId`（推荐）：服务端校验地址归属、未删除，读取地址信息并保存为订单收货快照（`receiverName`、`receiverPhone`、完整地址 `addressDetail`、`latitude`、`longitude`）；地址不存在、属于他人或已软删除返回 `404 NOT_FOUND`。
+- 内联 `address`（兼容旧客户端）：`{ receiverName, receiverPhone, detail, latitude, longitude }`。
 
 `customerCouponId` 可选，单订单最多使用一张优惠券。
 
 服务端校验与处理：
 
 1. 门店存在且营业中；
-2. 收货地址在门店配送半径内；
+2. 解析并校验收货地址归属，收货地址在门店配送半径内（越界返回 `400 OUT_OF_DELIVERY_RANGE`）；
 3. 服务端重新计价并保存商品快照（名称、规格、单价）；
 4. 传入 `customerCouponId` 时由 `CouponService` 校验归属、`AVAILABLE` 状态、有效期与使用门槛，计算 `discountCents`，并在订单创建后原子锁定为 `LOCKED`；
 5. `InventoryService.reserve` 原子预占库存，库存不足返回 `INSUFFICIENT_STOCK`；
