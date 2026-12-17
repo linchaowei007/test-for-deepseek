@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { formatPrice } from '@supermarket/shared';
 import {
   adminApi,
   type AdminOrder,
+  type AdminOrderDetail,
   type AdminProduct,
   type AdminSku,
+  type OrderTransitionTarget,
   type SaleStatus,
   type Store,
 } from './api/admin';
@@ -274,6 +276,71 @@ function formatDateTime(value: string | null): string {
   }).format(new Date(value));
 }
 
+function nextTransition(status: string): { toStatus: OrderTransitionTarget; label: string } | null {
+  switch (status) {
+    case 'PAID':
+      return { toStatus: 'PICKING', label: '开始拣货' };
+    case 'PICKING':
+      return { toStatus: 'DELIVERING', label: '开始配送' };
+    case 'DELIVERING':
+      return { toStatus: 'COMPLETED', label: '完成' };
+    default:
+      return null;
+  }
+}
+
+const transitioningId = ref('');
+const detailVisible = ref(false);
+const loadingDetail = ref(false);
+const orderDetail = ref<AdminOrderDetail | null>(null);
+
+async function loadOrderDetail(orderId: string): Promise<void> {
+  loadingDetail.value = true;
+  try {
+    orderDetail.value = await adminApi.getOrder(orderId);
+  } catch (error) {
+    showError(error, '加载订单详情失败');
+  } finally {
+    loadingDetail.value = false;
+  }
+}
+
+async function openOrderDetail(order: AdminOrder): Promise<void> {
+  detailVisible.value = true;
+  orderDetail.value = null;
+  await loadOrderDetail(order.id);
+}
+
+async function transitionOrder(order: AdminOrder): Promise<void> {
+  const action = nextTransition(order.status);
+  if (!action) {
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认将订单 ${order.orderNo} 执行「${action.label}」吗？`,
+      '订单履约',
+      { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+
+  transitioningId.value = order.id;
+  try {
+    await adminApi.transitionOrder(order.id, action.toStatus);
+    ElMessage.success(`已${action.label}`);
+    await loadOrders();
+    if (detailVisible.value && orderDetail.value?.id === order.id) {
+      await loadOrderDetail(order.id);
+    }
+  } catch (error) {
+    showError(error, '订单状态更新失败');
+  } finally {
+    transitioningId.value = '';
+  }
+}
+
 onMounted(async () => {
   await loadStores();
   await loadOrders();
@@ -383,6 +450,20 @@ onMounted(async () => {
               <el-table-column label="支付时间" width="190">
                 <template #default="{ row }">{{ formatDateTime(row.paidAt) }}</template>
               </el-table-column>
+              <el-table-column label="操作" width="230" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="openOrderDetail(row)">详情</el-button>
+                  <el-button
+                    v-if="nextTransition(row.status)"
+                    link
+                    type="primary"
+                    :loading="transitioningId === row.id"
+                    @click="transitionOrder(row)"
+                  >
+                    {{ nextTransition(row.status)?.label }}
+                  </el-button>
+                </template>
+              </el-table-column>
             </el-table>
           </el-tab-pane>
         </el-tabs>
@@ -454,6 +535,93 @@ onMounted(async () => {
         <el-button type="primary" :loading="savingStock" @click="submitStock">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-drawer v-model="detailVisible" title="订单详情" size="640px">
+      <div v-loading="loadingDetail">
+        <template v-if="orderDetail">
+          <el-descriptions :column="2" border>
+            <el-descriptions-item label="订单号">{{ orderDetail.orderNo }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag :type="statusTagType(orderDetail.status)">
+                {{ statusLabel(orderDetail.status) }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="金额">
+              {{ formatPrice(orderDetail.totalCents) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="下单时间">
+              {{ formatDateTime(orderDetail.createdAt) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="收货人">
+              {{ orderDetail.receiverName }} / {{ orderDetail.receiverPhone }}
+            </el-descriptions-item>
+            <el-descriptions-item label="支付时间">
+              {{ formatDateTime(orderDetail.paidAt) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="收货地址" :span="2">
+              {{ orderDetail.addressDetail }}
+              <span class="muted">
+                （{{ orderDetail.latitude }}, {{ orderDetail.longitude }}）
+              </span>
+            </el-descriptions-item>
+            <el-descriptions-item v-if="orderDetail.remark" label="备注" :span="2">
+              {{ orderDetail.remark }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <div class="detail-actions">
+            <el-button
+              v-if="nextTransition(orderDetail.status)"
+              type="primary"
+              :loading="transitioningId === orderDetail.id"
+              @click="transitionOrder(orderDetail)"
+            >
+              {{ nextTransition(orderDetail.status)?.label }}
+            </el-button>
+            <el-button :loading="loadingDetail" @click="loadOrderDetail(orderDetail.id)">
+              刷新
+            </el-button>
+          </div>
+
+          <h4 class="section-title">商品明细</h4>
+          <el-table :data="orderDetail.items" size="small">
+            <el-table-column prop="productName" label="商品" />
+            <el-table-column prop="skuName" label="规格" />
+            <el-table-column label="单价" width="90">
+              <template #default="{ row }">{{ formatPrice(row.unitPriceCents) }}</template>
+            </el-table-column>
+            <el-table-column prop="quantity" label="数量" width="70" />
+            <el-table-column label="小计" width="90">
+              <template #default="{ row }">{{ formatPrice(row.subtotalCents) }}</template>
+            </el-table-column>
+          </el-table>
+
+          <h4 class="section-title">状态日志</h4>
+          <el-timeline>
+            <el-timeline-item
+              v-for="log in orderDetail.statusLogs"
+              :key="log.id"
+              :timestamp="formatDateTime(log.createdAt)"
+            >
+              {{ log.fromStatus ? `${statusLabel(log.fromStatus)} → ` : '' }}{{ statusLabel(log.toStatus) }}
+              <span v-if="log.remark" class="muted">（{{ log.remark }}）</span>
+            </el-timeline-item>
+          </el-timeline>
+
+          <h4 class="section-title">支付记录</h4>
+          <el-table :data="orderDetail.payments" size="small" empty-text="暂无支付记录">
+            <el-table-column prop="transactionId" label="交易号" min-width="180" />
+            <el-table-column prop="provider" label="渠道" width="120" />
+            <el-table-column label="金额" width="90">
+              <template #default="{ row }">{{ formatPrice(row.amountCents) }}</template>
+            </el-table-column>
+            <el-table-column label="时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+            </el-table-column>
+          </el-table>
+        </template>
+      </div>
+    </el-drawer>
   </el-container>
 </template>
 
@@ -504,5 +672,17 @@ onMounted(async () => {
   margin-top: 2px;
   color: #909399;
   font-size: 12px;
+}
+
+.detail-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.section-title {
+  margin: 20px 0 10px;
+  font-size: 14px;
+  font-weight: 600;
 }
 </style>

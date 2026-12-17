@@ -50,10 +50,22 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 ## MVP 已实现功能
 
 - 商品与 SKU 管理、门店可售库存管理（最小管理后台页面）
+- 管理后台订单列表、订单详情（商品/状态日志/支付记录）与履约流转（开始拣货 → 开始配送 → 完成）
+- 小程序购物闭环：门店商品列表/详情 → 加购 → 购物车服务端计价 → 填写地址下单 → 模拟支付 → 订单列表/详情与取消
 - 服务端购物车计价 `POST /api/v1/cart/quote`
 - 下单：幂等键、门店营业与配送围栏校验、服务端重新计价并保存快照、原子预占库存、订单状态机与状态日志
 - 取消待支付订单并回补库存
-- Mock 微信支付回调（HMAC 验签、交易号幂等、金额校验）
+- Mock 微信支付回调（HMAC 验签、交易号幂等、金额校验）及顾客端模拟支付接口
+
+## 小程序本地调试
+
+先用微信开发者工具导入 `apps/miniprogram`（`project.config.json` 已开启 `urlCheck: false`），再执行：
+
+```bash
+pnpm --filter miniprogram dev:weapp
+```
+
+小程序默认请求 `http://localhost:3001/api/v1`，可通过环境变量 `TARO_APP_API_BASE_URL` 覆盖。购物车与登录态保存在小程序本地存储中；开发环境使用 `WECHAT_LOGIN_MOCK=true` 自动调用开发登录。
 
 ## 检查
 

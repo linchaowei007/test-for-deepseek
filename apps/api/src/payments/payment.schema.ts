@@ -7,3 +7,9 @@ export const wechatCallbackSchema = z.strictObject({
 });
 
 export type WechatCallbackDto = z.infer<typeof wechatCallbackSchema>;
+
+export const mockPaySchema = z.strictObject({
+  orderId: z.string().trim().min(1),
+});
+
+export type MockPayDto = z.infer<typeof mockPaySchema>;

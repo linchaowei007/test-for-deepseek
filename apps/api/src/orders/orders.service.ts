@@ -10,6 +10,12 @@ import { generateOrderNo } from './order-no';
 import { OrderStateMachine } from './order-state-machine';
 import type { CreateOrderDto } from './order.schema';
 
+const ADMIN_TRANSITION_REMARKS: Record<string, string> = {
+  PICKING: '开始拣货',
+  DELIVERING: '开始配送',
+  COMPLETED: '订单完成',
+};
+
 const orderDetailInclude = {
   items: { orderBy: { createdAt: 'asc' as const } },
   statusLogs: { orderBy: { createdAt: 'asc' as const } },
@@ -222,6 +228,45 @@ export class OrdersService {
       throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
     }
     return order;
+  }
+
+  async transitionOrderForAdmin(
+    orderId: string,
+    toStatus: 'PICKING' | 'DELIVERING' | 'COMPLETED',
+  ): Promise<OrderDetail> {
+    const targetStatus = toStatus as PrismaOrderStatus;
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findFirst({
+        where: { id: orderId, deletedAt: null },
+      });
+      if (!order) {
+        throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+      }
+
+      OrderStateMachine.assertTransition(order.status, targetStatus);
+
+      const updated = await tx.order.updateMany({
+        where: { id: order.id, status: order.status },
+        data: { status: targetStatus },
+      });
+      if (updated.count !== 1) {
+        throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
+      }
+
+      await tx.orderStatusLog.create({
+        data: {
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: targetStatus,
+          remark: ADMIN_TRANSITION_REMARKS[toStatus] ?? null,
+        },
+      });
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderDetailInclude,
+      });
+    });
   }
 
   private findByCustomerAndKey(

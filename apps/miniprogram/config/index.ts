@@ -13,7 +13,11 @@ export default defineConfig({
   sourceRoot: 'src',
   outputRoot: 'dist',
   plugins: ['@tarojs/plugin-framework-react'],
-  defineConstants: {},
+  defineConstants: {
+    __API_BASE_URL__: JSON.stringify(
+      process.env.TARO_APP_API_BASE_URL ?? 'http://localhost:3001/api/v1',
+    ),
+  },
   copy: {
     patterns: [],
     options: {},

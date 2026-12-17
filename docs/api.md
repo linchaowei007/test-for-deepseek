@@ -54,6 +54,24 @@
 
 查询门店信息（名称、地址、坐标、配送半径、是否营业）。
 
+### GET /api/v1/stores
+
+公开门店列表（小程序选择默认门店使用），返回非删除门店的基础信息：
+
+```json
+[
+  {
+    "id": "cuid",
+    "name": "本地超市演示店",
+    "address": "演示路 1 号",
+    "latitude": 39.9087,
+    "longitude": 116.3975,
+    "deliveryRadiusKm": 3,
+    "isOpen": true
+  }
+]
+```
+
 ### GET /api/v1/stores/:storeId/products
 
 查询门店在售商品（仅返回在售商品与在售 SKU，以及当前可售库存）。
@@ -62,7 +80,15 @@
 
 ```json
 {
-  "store": { "id": "cuid", "name": "本地超市演示店", "address": "...", "isOpen": true, "deliveryRadiusKm": 3 },
+  "store": {
+    "id": "cuid",
+    "name": "本地超市演示店",
+    "address": "...",
+    "latitude": 39.9087,
+    "longitude": 116.3975,
+    "isOpen": true,
+    "deliveryRadiusKm": 3
+  },
   "products": [
     {
       "id": "cuid",
@@ -186,6 +212,18 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 }
 ```
 
+### POST /api/v1/payments/wechat/mock-pay
+
+需要顾客登录态，仅 `WECHAT_PAY_MOCK=true` 时可用。小程序模拟支付入口：服务端校验订单归属后，使用 Mock 密钥签名并复用支付回调逻辑完成支付；同一订单重复调用幂等返回原交易结果。
+
+请求体：
+
+```json
+{ "orderId": "cuid" }
+```
+
+响应 `data` 与支付回调一致：`{ orderNo, status, transactionId, idempotent }`。订单不存在返回 `NOT_FOUND`，非待支付状态返回 `INVALID_ORDER_STATUS`。
+
 ## 管理后台接口
 
 以下接口均需要 `Authorization: Bearer <ADMIN_TOKEN>`。
@@ -199,4 +237,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 | PATCH | `/api/v1/admin/skus/:skuId` | 修改 SKU 名称、价格（分）或状态（`ON_SALE` / `OFF_SALE`） |
 | PUT | `/api/v1/admin/inventories` | 调整可售库存（`storeId`、`skuId`、`stock`），不可低于已预占库存 |
 | GET | `/api/v1/admin/orders?status=PAID` | 订单列表（`status` 可选） |
-| GET | `/api/v1/admin/orders/:orderId` | 订单详情 |
+| GET | `/api/v1/admin/orders/:orderId` | 订单详情（含商品、状态日志、支付记录） |
+| POST | `/api/v1/admin/orders/:orderId/transition` | 订单履约流转，请求体 `{ "toStatus": "PICKING" \| "DELIVERING" \| "COMPLETED" }` |
+
+履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`，复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`。

@@ -20,6 +20,40 @@ export class PaymentsService {
     private readonly wechatPayService: WechatPayService,
   ) {}
 
+  async mockPay(customerId: string, orderId: string): Promise<PaymentCallbackResult> {
+    if (!this.wechatPayService.isMockEnabled()) {
+      throw new AppError(ErrorCode.FORBIDDEN, 'Mock 支付未开启', 403);
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, customerId, deletedAt: null },
+      include: { payments: { orderBy: { createdAt: 'asc' } } },
+    });
+    if (!order) {
+      throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+    }
+
+    const existingPayment = order.payments[0];
+    if (order.status === OrderStatus.PAID && existingPayment) {
+      return {
+        orderNo: order.orderNo,
+        status: order.status,
+        transactionId: existingPayment.transactionId,
+        idempotent: true,
+      };
+    }
+
+    OrderStateMachine.assertTransition(order.status, OrderStatus.PAID);
+
+    const payload = {
+      orderNo: order.orderNo,
+      transactionId: `mock-${order.orderNo}`,
+      amountCents: order.totalCents,
+    };
+    const signature = this.wechatPayService.computeMockSignature(payload);
+    return this.handleWechatCallback(payload, signature);
+  }
+
   async handleWechatCallback(
     input: WechatCallbackDto,
     signature?: string,

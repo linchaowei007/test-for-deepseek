@@ -11,6 +11,32 @@ export interface UpdateStoreInput {
 export class StoresService {
   constructor(private readonly prisma: PrismaService) {}
 
+  listPublicStores(): Promise<
+    Array<{
+      id: string;
+      name: string;
+      address: string;
+      latitude: number;
+      longitude: number;
+      deliveryRadiusKm: number;
+      isOpen: boolean;
+    }>
+  > {
+    return this.prisma.store.findMany({
+      where: { deletedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        address: true,
+        latitude: true,
+        longitude: true,
+        deliveryRadiusKm: true,
+        isOpen: true,
+      },
+    });
+  }
+
   listStores(): ReturnType<PrismaService['store']['findMany']> {
     return this.prisma.store.findMany({
       where: { deletedAt: null },

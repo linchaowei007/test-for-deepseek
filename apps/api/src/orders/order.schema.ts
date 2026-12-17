@@ -47,3 +47,9 @@ export const orderStatusQuerySchema = z.object({
 });
 
 export type OrderStatusQuery = z.infer<typeof orderStatusQuerySchema>;
+
+export const orderTransitionSchema = z.strictObject({
+  toStatus: z.enum(['PICKING', 'DELIVERING', 'COMPLETED']),
+});
+
+export type OrderTransitionDto = z.infer<typeof orderTransitionSchema>;

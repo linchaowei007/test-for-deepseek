@@ -185,6 +185,8 @@ export class CatalogService {
       id: string;
       name: string;
       address: string;
+      latitude: number;
+      longitude: number;
       isOpen: boolean;
       deliveryRadiusKm: number;
     };
@@ -206,6 +208,8 @@ export class CatalogService {
         id: true,
         name: true,
         address: true,
+        latitude: true,
+        longitude: true,
         isOpen: true,
         deliveryRadiusKm: true,
       },

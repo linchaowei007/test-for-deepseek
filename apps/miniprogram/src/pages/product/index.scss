@@ -1,0 +1,47 @@
+.product-hero {
+  background: linear-gradient(135deg, #ffffff, #f0faf4);
+}
+
+.product-hero__name {
+  font-size: 40rpx;
+  font-weight: 700;
+}
+
+.product-hero__desc {
+  margin-top: 12rpx;
+  color: #4b5563;
+  font-size: 26rpx;
+  line-height: 1.6;
+}
+
+.sku-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin-top: 16rpx;
+}
+
+.sku-chip {
+  min-width: 180rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 16rpx;
+  border: 2rpx solid #e5e9e6;
+  background: #ffffff;
+  box-sizing: border-box;
+  font-size: 26rpx;
+}
+
+.sku-chip--active {
+  border-color: #16a34a;
+  background: #f0faf4;
+}
+
+.sku-chip--disabled {
+  opacity: 0.5;
+}
+
+.sku-chip__price {
+  margin-top: 6rpx;
+  color: #d9382f;
+  font-weight: 600;
+}

@@ -64,6 +64,39 @@ export interface AdminOrder {
   items: OrderItem[];
 }
 
+export interface OrderStatusLog {
+  id: string;
+  fromStatus: string | null;
+  toStatus: string;
+  remark: string | null;
+  createdAt: string;
+}
+
+export interface OrderPayment {
+  id: string;
+  transactionId: string;
+  provider: string;
+  amountCents: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface AdminOrderDetail extends AdminOrder {
+  storeId: string;
+  customerId: string;
+  addressDetail: string;
+  latitude: number;
+  longitude: number;
+  remark: string | null;
+  cancelledAt: string | null;
+  updatedAt: string;
+  items: OrderItem[];
+  statusLogs: OrderStatusLog[];
+  payments: OrderPayment[];
+}
+
+export type OrderTransitionTarget = 'PICKING' | 'DELIVERING' | 'COMPLETED';
+
 export const adminApi = {
   listStores(): Promise<Store[]> {
     return request<Store[]>('/admin/stores').then((res) => res.data);
@@ -93,5 +126,22 @@ export const adminApi = {
   },
   listOrders(): Promise<AdminOrder[]> {
     return request<AdminOrder[]>('/admin/orders').then((res) => res.data);
+  },
+  getOrder(orderId: string): Promise<AdminOrderDetail> {
+    return request<AdminOrderDetail>(`/admin/orders/${encodeURIComponent(orderId)}`).then(
+      (res) => res.data,
+    );
+  },
+  transitionOrder(
+    orderId: string,
+    toStatus: OrderTransitionTarget,
+  ): Promise<AdminOrderDetail> {
+    return request<AdminOrderDetail>(
+      `/admin/orders/${encodeURIComponent(orderId)}/transition`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ toStatus }),
+      },
+    ).then((res) => res.data);
   },
 };

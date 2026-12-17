@@ -1,0 +1,12 @@
+.checkout-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 16rpx 0;
+  border-bottom: 1px solid #f0f2f1;
+}
+
+.checkout-line:last-of-type {
+  border-bottom: none;
+}
