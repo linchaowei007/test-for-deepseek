@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
+import { ensureDefaultAdmin } from '../auth/admin-seed';
 import { InventoryService } from '../inventory/inventory.service';
 import type { PrismaService } from '../prisma/prisma.service';
 
@@ -82,6 +83,15 @@ async function main(): Promise<void> {
     console.log(`coupon: ${coupon.id} ${coupon.title}`);
   } else {
     console.log('coupons already exist, skip sample coupon');
+  }
+
+  const { admin, created: adminCreated } = await ensureDefaultAdmin(prisma);
+  if (admin.deletedAt) {
+    console.log(`admin: ${admin.username} exists but is soft-deleted, skip`);
+  } else if (adminCreated) {
+    console.log(`admin: ${admin.username} (${admin.role}) created`);
+  } else {
+    console.log(`admin: ${admin.username} already exists, skip`);
   }
 }
 

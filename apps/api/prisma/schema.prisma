@@ -66,6 +66,11 @@ enum CustomerCouponStatus {
   USED
 }
 
+enum AdminRole {
+  ADMIN
+  STAFF
+}
+
 model Store {
   id               String    @id @default(cuid())
   name             String
@@ -145,6 +150,19 @@ model Customer {
   addresses       Address[]
 
   @@map("customers")
+}
+
+model AdminUser {
+  id           String    @id @default(cuid())
+  username     String    @unique
+  passwordHash String    @map("password_hash")
+  role         AdminRole @default(STAFF)
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  @@map("admin_users")
 }
 
 model Address {

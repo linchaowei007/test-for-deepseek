@@ -30,12 +30,14 @@ pnpm --filter api db:generate
 docker compose up -d
 ```
 
-执行数据库迁移并写入演示数据（演示门店 + 2 个示例商品/SKU）：
+执行数据库迁移并写入演示数据（演示门店 + 2 个示例商品/SKU + 默认管理员）：
 
 ```bash
 pnpm --filter api db:migrate
 pnpm --filter api db:seed
 ```
+
+种子脚本会按 `ADMIN_SEED_USERNAME`、`ADMIN_SEED_PASSWORD` 幂等创建默认管理员（开发环境默认 `admin` / `dev-admin-password`，生产环境必须显式配置并在首次登录后修改密码）。
 
 ## 开发命令
 
@@ -45,7 +47,7 @@ pnpm --filter admin dev        # 启动管理后台 http://localhost:5173
 pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram/dist
 ```
 
-管理后台本地默认使用 `VITE_ADMIN_TOKEN=dev-admin-token` 访问 `/api/v1/admin/*`（与 `apps/api/.env` 中的 `ADMIN_TOKEN` 对应，生产环境必须替换）。接口细节见 [docs/api.md](docs/api.md)。
+管理后台使用独立的账号密码登录（`POST /api/v1/admin/auth/login`），登录 token 保存在浏览器 `localStorage`，有效期 12 小时，与小程序顾客 token 使用不同密钥且不可互换；已移除打包进前端的静态 `VITE_ADMIN_TOKEN` / `ADMIN_TOKEN`。管理接口细节见 [docs/api.md](docs/api.md)。
 
 ## MVP 已实现功能
 

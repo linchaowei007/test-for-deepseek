@@ -21,8 +21,10 @@
 
 ### 登录态
 
-- **小程序顾客端**：请求头 `Authorization: Bearer <token>`，token 来自 `POST /api/v1/auth/dev-login`（仅 `WECHAT_LOGIN_MOCK=true` 时可用）。
-- **管理后台**：请求头 `Authorization: Bearer <ADMIN_TOKEN>`，本地默认 `dev-admin-token`。
+- **小程序顾客端**：请求头 `Authorization: Bearer <token>`，token 来自 `POST /api/v1/auth/dev-login`（仅 `WECHAT_LOGIN_MOCK=true` 时可用），有效期 7 天。
+- **管理后台**：请求头 `Authorization: Bearer <admin-token>`，token 来自 `POST /api/v1/admin/auth/login`，有效期 12 小时。
+- 两类 token 使用独立 HMAC 密钥（顾客 `AUTH_SECRET`、管理员 `ADMIN_AUTH_SECRET`）且载荷 `role` 分别为 `customer` / `admin`，不可互换：顾客 token 访问管理接口、管理员 token 访问顾客接口均返回 `401 UNAUTHORIZED`。
+- 管理后台已移除静态 `ADMIN_TOKEN`，所有 `/api/v1/admin/*` 业务接口均校验管理员登录态；账号被禁用或软删除后已签发 token 立即失效。
 - 小程序与后台登录态分离；订单查询校验订单归属。
 
 ## 接口列表
@@ -386,7 +388,31 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 
 ## 管理后台接口
 
-以下接口均需要 `Authorization: Bearer <ADMIN_TOKEN>`。
+### POST /api/v1/admin/auth/login
+
+管理员登录。请求体：
+
+```json
+{ "username": "admin", "password": "dev-admin-password" }
+```
+
+登录成功返回 `data`：
+
+```json
+{
+  "token": "<admin-token>",
+  "admin": { "id": "cuid", "username": "admin", "role": "ADMIN" },
+  "expiresAt": "2026-12-18T03:35:00.000Z"
+}
+```
+
+用户名不存在、密码错误、账号被禁用或已软删除统一返回 `401 UNAUTHORIZED`，消息均为「用户名或密码错误」，避免枚举账号。角色取值为 `ADMIN` / `STAFF`。初始管理员由 `pnpm --filter api db:seed` 根据环境变量 `ADMIN_SEED_USERNAME`、`ADMIN_SEED_PASSWORD` 幂等创建（开发环境默认 `admin` / `dev-admin-password`，生产环境必须显式配置且首次登录后修改密码）。
+
+### GET /api/v1/admin/auth/me
+
+需要管理员登录态，返回当前管理员 `{ "id": "cuid", "username": "admin", "role": "ADMIN" }`。
+
+以下接口均需要管理员登录态 `Authorization: Bearer <admin-token>`（`POST /api/v1/admin/auth/login` 除外）。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |

@@ -1,23 +1,26 @@
-import { timingSafeEqual } from 'node:crypto';
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import type { Request } from 'express';
-import { getDevSecret } from '../common/secrets';
+import { AuthService, type AdminPrincipal } from './auth.service';
+
+type AuthenticatedAdminRequest = Request & { admin?: AdminPrincipal };
 
 @Injectable()
 export class AdminAuthGuard implements CanActivate {
-  canActivate(context: ExecutionContext): boolean {
-    const request = context.switchToHttp().getRequest<Request>();
+  constructor(private readonly authService: AuthService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<AuthenticatedAdminRequest>();
     const header = request.headers.authorization;
     if (!header?.startsWith('Bearer ')) {
       throw new AppError(ErrorCode.UNAUTHORIZED, '请先登录管理后台', 401);
     }
 
-    const token = Buffer.from(header.slice('Bearer '.length).trim());
-    const expected = Buffer.from(getDevSecret('ADMIN_TOKEN', 'dev-admin-token'));
-    if (token.length !== expected.length || !timingSafeEqual(token, expected)) {
-      throw new AppError(ErrorCode.FORBIDDEN, '无管理员权限', 403);
+    const token = header.slice('Bearer '.length).trim();
+    if (!token) {
+      throw new AppError(ErrorCode.UNAUTHORIZED, '请先登录管理后台', 401);
     }
+    request.admin = await this.authService.verifyAdminToken(token);
     return true;
   }
 }
