@@ -80,7 +80,15 @@ export class AddressesService {
   ): Promise<AddressView> {
     return this.prisma.$transaction(async (tx) => {
       await this.lockCustomer(tx, customerId);
-      await this.findOwnedOrThrow(tx, customerId, addressId);
+      const existing = await this.findOwnedOrThrow(tx, customerId, addressId);
+
+      if (existing.isDefault && input.isDefault === false) {
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          '默认地址不能直接取消，请设置其他默认地址或删除',
+          400,
+        );
+      }
 
       if (input.isDefault === true) {
         await tx.address.updateMany({
@@ -129,14 +137,28 @@ export class AddressesService {
     addressId: string,
     now: Date = new Date(),
   ): Promise<{ id: string }> {
-    const updated = await this.prisma.address.updateMany({
-      where: { id: addressId, customerId, deletedAt: null },
-      data: { deletedAt: now, isDefault: false },
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockCustomer(tx, customerId);
+      const existing = await this.findOwnedOrThrow(tx, customerId, addressId);
+      await tx.address.update({
+        where: { id: addressId },
+        data: { deletedAt: now, isDefault: false },
+      });
+
+      if (existing.isDefault) {
+        const replacement = await tx.address.findFirst({
+          where: { customerId, deletedAt: null },
+          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+        });
+        if (replacement) {
+          await tx.address.update({
+            where: { id: replacement.id },
+            data: { isDefault: true },
+          });
+        }
+      }
+      return { id: addressId };
     });
-    if (updated.count !== 1) {
-      throw new AppError(ErrorCode.NOT_FOUND, '收货地址不存在', 404);
-    }
-    return { id: addressId };
   }
 
   private async findOwnedOrThrow(

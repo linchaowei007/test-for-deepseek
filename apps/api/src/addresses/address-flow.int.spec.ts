@@ -216,6 +216,56 @@ describe('Address book (integration)', () => {
     expect(defaults.map((address) => address.id)).toEqual([first.id]);
   });
 
+  it('rejects clearing the default flag directly', async () => {
+    const customer = await prisma.customer.create({
+      data: { nickname: `默认地址用户-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
+    });
+    customerIds.push(customer.id);
+
+    const first = await addressesService.createAddress(customer.id, inRangeAddress);
+    const second = await addressesService.createAddress(customer.id, {
+      ...inRangeAddress,
+      detail: '演示路 20 号',
+    });
+    expect(first.isDefault).toBe(true);
+    expect(second.isDefault).toBe(false);
+
+    await expect(
+      addressesService.updateAddress(customer.id, first.id, { isDefault: false }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', httpStatus: 400 });
+    expect((await addressesService.getAddress(customer.id, first.id)).isDefault).toBe(true);
+  });
+
+  it('promotes the most recently updated remaining address when deleting the default', async () => {
+    const customer = await prisma.customer.create({
+      data: { nickname: `删除默认用户-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
+    });
+    customerIds.push(customer.id);
+
+    const first = await addressesService.createAddress(customer.id, inRangeAddress);
+    const second = await addressesService.createAddress(customer.id, {
+      ...inRangeAddress,
+      detail: '演示路 21 号',
+    });
+    const third = await addressesService.createAddress(customer.id, {
+      ...inRangeAddress,
+      detail: '演示路 22 号',
+    });
+    await prisma.address.update({
+      where: { id: second.id },
+      data: { updatedAt: new Date(Date.now() - 60_000) },
+    });
+    await prisma.address.update({
+      where: { id: third.id },
+      data: { updatedAt: new Date() },
+    });
+
+    await addressesService.deleteAddress(customer.id, first.id);
+
+    expect((await addressesService.getAddress(customer.id, third.id)).isDefault).toBe(true);
+    expect((await addressesService.getAddress(customer.id, second.id)).isDefault).toBe(false);
+  });
+
   it('provides a predictable mock reverse geocode result', async () => {
     const tencentMapService = new TencentMapService();
     const result = await tencentMapService.reverseGeocode(39.9097, 116.3975);

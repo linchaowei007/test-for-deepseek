@@ -17,6 +17,7 @@ export default function AddressEditPage() {
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [isDefault, setIsDefault] = useState(false);
+  const [isCurrentDefault, setIsCurrentDefault] = useState(false);
   const [loading, setLoading] = useState(false);
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -42,6 +43,7 @@ export default function AddressEditPage() {
       setLatitude(address.latitude);
       setLongitude(address.longitude);
       setIsDefault(address.isDefault);
+      setIsCurrentDefault(address.isDefault);
     } catch (err) {
       void Taro.showToast({ title: getErrorMessage(err, '加载地址失败'), icon: 'none' });
     } finally {
@@ -233,8 +235,16 @@ export default function AddressEditPage() {
             </View>
             <View className='row-between address-default'>
               <Text className='subtitle'>设为默认地址</Text>
-              <Switch checked={isDefault} color='#16a34a' onChange={(event) => setIsDefault(event.detail.value)} />
+              <Switch
+                checked={isDefault}
+                disabled={isCurrentDefault}
+                color='#16a34a'
+                onChange={(event) => setIsDefault(event.detail.value)}
+              />
             </View>
+            {isCurrentDefault ? (
+              <View className='muted'>默认地址不能直接取消，可在地址列表设置其他默认地址</View>
+            ) : null}
           </View>
 
           <View className='bottom-bar'>

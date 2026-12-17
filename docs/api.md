@@ -171,8 +171,8 @@
 | GET | `/api/v1/addresses` | 我的地址列表，默认地址优先，其次按更新时间倒序 |
 | POST | `/api/v1/addresses` | 新增地址；首个地址自动设为默认，显式 `isDefault: true` 会取消其他默认地址 |
 | GET | `/api/v1/addresses/:addressId` | 地址详情 |
-| PATCH | `/api/v1/addresses/:addressId` | 修改地址字段（至少传一个字段）；`isDefault: true` 时保证默认地址唯一 |
-| DELETE | `/api/v1/addresses/:addressId` | 软删除地址（写入 `deletedAt` 并取消默认标记） |
+| PATCH | `/api/v1/addresses/:addressId` | 修改地址字段（至少传一个字段）；`isDefault: true` 时保证默认地址唯一；默认地址不能传 `isDefault: false` 直接取消（返回 `400 VALIDATION_ERROR`） |
+| DELETE | `/api/v1/addresses/:addressId` | 软删除地址（写入 `deletedAt` 并取消默认标记）；删除默认地址时自动将剩余地址中最近更新的一条设为默认 |
 | POST | `/api/v1/addresses/:addressId/default` | 设为默认地址，同一顾客始终最多一个默认地址 |
 
 新增/修改请求体字段：
@@ -191,7 +191,7 @@
 }
 ```
 
-响应地址包含 `id`、`customerId`、收件人信息、省市区、`detail`、完整地址 `fullAddress`、坐标、`isDefault`、`createdAt`、`updatedAt`。默认地址切换在事务内锁定顾客并在设置新默认前取消旧默认，避免同一顾客出现多个默认地址。
+响应地址包含 `id`、`customerId`、收件人信息、省市区、`detail`、完整地址 `fullAddress`、坐标、`isDefault`、`createdAt`、`updatedAt`。默认地址切换在事务内锁定顾客并在设置新默认前取消旧默认，避免同一顾客出现多个默认地址；默认地址只能通过设置其他地址为默认或删除当前默认地址来变更，不能直接取消。
 
 ### POST /api/v1/geo/reverse
 

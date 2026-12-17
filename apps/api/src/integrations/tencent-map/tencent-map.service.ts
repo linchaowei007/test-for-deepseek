@@ -72,7 +72,16 @@ export class TencentMapService {
       );
     }
 
-    const body = (await response.json()) as TencentGeocoderResponse;
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch {
+      throw new AppError(ErrorCode.INTERNAL_ERROR, '腾讯位置服务响应解析失败', 502);
+    }
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new AppError(ErrorCode.INTERNAL_ERROR, '腾讯位置服务响应解析失败', 502);
+    }
+    const body = parsed as TencentGeocoderResponse;
     if (body.status !== 0 || !body.result) {
       throw new AppError(
         ErrorCode.INTERNAL_ERROR,
