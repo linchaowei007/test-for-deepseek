@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { formatPrice } from '@supermarket/shared';
 import {
   adminApi,
+  type AdminCoupon,
+  type AdminCustomer,
   type AdminOrder,
   type AdminOrderDetail,
   type AdminProduct,
@@ -25,8 +27,11 @@ const stores = ref<Store[]>([]);
 const selectedStoreId = ref('');
 const products = ref<AdminProduct[]>([]);
 const orders = ref<AdminOrder[]>([]);
+const coupons = ref<AdminCoupon[]>([]);
+const customers = ref<AdminCustomer[]>([]);
 const loadingProducts = ref(false);
 const loadingOrders = ref(false);
+const loadingCoupons = ref(false);
 
 const skuRows = computed<SkuRow[]>(() =>
   products.value.flatMap((product) =>
@@ -84,6 +89,158 @@ async function loadOrders(): Promise<void> {
     showError(error, '加载订单失败');
   } finally {
     loadingOrders.value = false;
+  }
+}
+
+async function loadCoupons(): Promise<void> {
+  loadingCoupons.value = true;
+  try {
+    coupons.value = await adminApi.listCoupons();
+  } catch (error) {
+    showError(error, '加载优惠券失败');
+  } finally {
+    loadingCoupons.value = false;
+  }
+}
+
+function orderPayableCents(order: { totalCents: number; discountCents: number }): number {
+  return order.totalCents - order.discountCents;
+}
+
+function toDateTimeInput(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function toIsoDateTime(value: string): string {
+  const parsed = new Date(value.replace(' ', 'T'));
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error('时间格式不正确');
+  }
+  return parsed.toISOString();
+}
+
+const createCouponDialogVisible = ref(false);
+const creatingCoupon = ref(false);
+const createCouponForm = reactive({
+  title: '',
+  thresholdCents: 3000,
+  discountCents: 500,
+  totalQuantity: 100,
+  validFrom: '',
+  validUntil: '',
+});
+
+function openCreateCouponDialog(): void {
+  const now = new Date();
+  const end = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  createCouponForm.title = '';
+  createCouponForm.thresholdCents = 3000;
+  createCouponForm.discountCents = 500;
+  createCouponForm.totalQuantity = 100;
+  createCouponForm.validFrom = toDateTimeInput(now);
+  createCouponForm.validUntil = toDateTimeInput(end);
+  createCouponDialogVisible.value = true;
+}
+
+async function submitCreateCoupon(): Promise<void> {
+  if (!createCouponForm.title.trim()) {
+    ElMessage.warning('请填写优惠券标题');
+    return;
+  }
+  if (
+    createCouponForm.thresholdCents < 1 ||
+    createCouponForm.discountCents < 1 ||
+    createCouponForm.discountCents >= createCouponForm.thresholdCents
+  ) {
+    ElMessage.warning('优惠金额必须大于 0 且小于门槛金额');
+    return;
+  }
+  if (!createCouponForm.validFrom || !createCouponForm.validUntil) {
+    ElMessage.warning('请选择生效和失效时间');
+    return;
+  }
+  creatingCoupon.value = true;
+  try {
+    await adminApi.createCoupon({
+      title: createCouponForm.title.trim(),
+      thresholdCents: createCouponForm.thresholdCents,
+      discountCents: createCouponForm.discountCents,
+      totalQuantity: createCouponForm.totalQuantity,
+      validFrom: toIsoDateTime(createCouponForm.validFrom),
+      validUntil: toIsoDateTime(createCouponForm.validUntil),
+    });
+    ElMessage.success('优惠券已创建');
+    createCouponDialogVisible.value = false;
+    await loadCoupons();
+  } catch (error) {
+    showError(error, '创建优惠券失败');
+  } finally {
+    creatingCoupon.value = false;
+  }
+}
+
+const updatingCouponId = ref('');
+async function toggleCouponStatus(coupon: AdminCoupon): Promise<void> {
+  const nextStatus = coupon.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+  try {
+    await ElMessageBox.confirm(
+      `确认${nextStatus === 'ACTIVE' ? '启用' : '停用'}优惠券「${coupon.title}」吗？`,
+      '优惠券状态',
+      { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+
+  updatingCouponId.value = coupon.id;
+  try {
+    await adminApi.updateCouponStatus(coupon.id, nextStatus);
+    ElMessage.success(nextStatus === 'ACTIVE' ? '优惠券已启用' : '优惠券已停用');
+    await loadCoupons();
+  } catch (error) {
+    showError(error, '更新优惠券状态失败');
+  } finally {
+    updatingCouponId.value = '';
+  }
+}
+
+const issueDialogVisible = ref(false);
+const issuingCoupon = ref(false);
+const issueForm = reactive({
+  couponId: '',
+  couponTitle: '',
+  customerId: '',
+});
+
+async function openIssueDialog(coupon: AdminCoupon): Promise<void> {
+  issueForm.couponId = coupon.id;
+  issueForm.couponTitle = coupon.title;
+  issueForm.customerId = '';
+  try {
+    customers.value = await adminApi.listCustomers();
+  } catch (error) {
+    showError(error, '加载顾客列表失败');
+    return;
+  }
+  issueDialogVisible.value = true;
+}
+
+async function submitIssueCoupon(): Promise<void> {
+  if (!issueForm.customerId) {
+    ElMessage.warning('请选择顾客');
+    return;
+  }
+  issuingCoupon.value = true;
+  try {
+    await adminApi.issueCoupon(issueForm.couponId, issueForm.customerId);
+    ElMessage.success('优惠券已发放');
+    issueDialogVisible.value = false;
+    await loadCoupons();
+  } catch (error) {
+    showError(error, '发放优惠券失败');
+  } finally {
+    issuingCoupon.value = false;
   }
 }
 
@@ -343,7 +500,7 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
 
 onMounted(async () => {
   await loadStores();
-  await loadOrders();
+  await Promise.all([loadOrders(), loadCoupons()]);
 });
 </script>
 
@@ -436,8 +593,13 @@ onMounted(async () => {
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="金额" width="120">
-                <template #default="{ row }">{{ formatPrice(row.totalCents) }}</template>
+              <el-table-column label="实付金额" width="150">
+                <template #default="{ row }">
+                  <div>{{ formatPrice(orderPayableCents(row)) }}</div>
+                  <div v-if="row.discountCents > 0" class="muted">
+                    商品 {{ formatPrice(row.totalCents) }} / 优惠 -{{ formatPrice(row.discountCents) }}
+                  </div>
+                </template>
               </el-table-column>
               <el-table-column label="收货人" width="180">
                 <template #default="{ row }">
@@ -461,6 +623,63 @@ onMounted(async () => {
                     @click="transitionOrder(row)"
                   >
                     {{ nextTransition(row.status)?.label }}
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane label="优惠券" name="coupons">
+            <div class="toolbar">
+              <el-button type="primary" @click="openCreateCouponDialog">新建优惠券</el-button>
+              <el-button :loading="loadingCoupons" @click="loadCoupons">刷新</el-button>
+            </div>
+            <el-table
+              v-loading="loadingCoupons"
+              :data="coupons"
+              row-key="id"
+              empty-text="暂无优惠券，请点击“新建优惠券”"
+            >
+              <el-table-column prop="title" label="标题" min-width="150" />
+              <el-table-column label="满减规则" width="180">
+                <template #default="{ row }">
+                  满 {{ formatPrice(row.thresholdCents) }} 减 {{ formatPrice(row.discountCents) }}
+                </template>
+              </el-table-column>
+              <el-table-column label="有效期" min-width="290">
+                <template #default="{ row }">
+                  {{ formatDateTime(row.validFrom) }} ~ {{ formatDateTime(row.validUntil) }}
+                </template>
+              </el-table-column>
+              <el-table-column label="领取 / 核销" width="160">
+                <template #default="{ row }">
+                  已领 {{ row.claimedCount }} / {{ row.totalQuantity }}，已用 {{ row.usedCount }}
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'info'">
+                    {{ row.status === 'ACTIVE' ? '启用' : '停用' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="170">
+                <template #default="{ row }">
+                  <el-button
+                    link
+                    type="primary"
+                    :disabled="row.status !== 'ACTIVE'"
+                    @click="openIssueDialog(row)"
+                  >
+                    发放
+                  </el-button>
+                  <el-button
+                    link
+                    type="primary"
+                    :loading="updatingCouponId === row.id"
+                    @click="toggleCouponStatus(row)"
+                  >
+                    {{ row.status === 'ACTIVE' ? '停用' : '启用' }}
                   </el-button>
                 </template>
               </el-table-column>
@@ -536,6 +755,76 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="createCouponDialogVisible" title="新建满减优惠券" width="480px">
+      <el-form label-width="110px">
+        <el-form-item label="标题" required>
+          <el-input v-model="createCouponForm.title" maxlength="100" placeholder="例如：满 30 减 10" />
+        </el-form-item>
+        <el-form-item label="门槛（分）" required>
+          <el-input-number v-model="createCouponForm.thresholdCents" :min="1" :step="100" />
+        </el-form-item>
+        <el-form-item label="优惠（分）" required>
+          <el-input-number v-model="createCouponForm.discountCents" :min="1" :step="100" />
+        </el-form-item>
+        <el-form-item label="发放数量" required>
+          <el-input-number v-model="createCouponForm.totalQuantity" :min="1" :step="1" />
+        </el-form-item>
+        <el-form-item label="生效时间" required>
+          <el-date-picker
+            v-model="createCouponForm.validFrom"
+            type="datetime"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            placeholder="选择开始时间"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="失效时间" required>
+          <el-date-picker
+            v-model="createCouponForm.validUntil"
+            type="datetime"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            placeholder="选择结束时间"
+            style="width: 100%"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createCouponDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creatingCoupon" @click="submitCreateCoupon">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="issueDialogVisible" title="发放优惠券" width="440px">
+      <el-form label-width="90px">
+        <el-form-item label="优惠券">
+          <span>{{ issueForm.couponTitle }}</span>
+        </el-form-item>
+        <el-form-item label="顾客" required>
+          <el-select
+            v-model="issueForm.customerId"
+            placeholder="选择顾客"
+            filterable
+            style="width: 100%"
+          >
+            <el-option
+              v-for="customer in customers"
+              :key="customer.id"
+              :label="customer.nickname ? `${customer.nickname}（${customer.id}）` : customer.id"
+              :value="customer.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="issueDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="issuingCoupon" @click="submitIssueCoupon">
+          发放
+        </el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" title="订单详情" size="640px">
       <div v-loading="loadingDetail">
         <template v-if="orderDetail">
@@ -546,11 +835,22 @@ onMounted(async () => {
                 {{ statusLabel(orderDetail.status) }}
               </el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="金额">
+            <el-descriptions-item label="商品金额">
               {{ formatPrice(orderDetail.totalCents) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="优惠金额">
+              {{ orderDetail.discountCents > 0 ? `-${formatPrice(orderDetail.discountCents)}` : '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="实付金额">
+              {{ formatPrice(orderPayableCents(orderDetail)) }}
             </el-descriptions-item>
             <el-descriptions-item label="下单时间">
               {{ formatDateTime(orderDetail.createdAt) }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="orderDetail.couponTitle" label="优惠券" :span="2">
+              {{ orderDetail.couponTitle }}（满
+              {{ formatPrice(orderDetail.couponThresholdCents ?? 0) }} 减
+              {{ formatPrice(orderDetail.couponDiscountCents ?? 0) }}）
             </el-descriptions-item>
             <el-descriptions-item label="收货人">
               {{ orderDetail.receiverName }} / {{ orderDetail.receiverPhone }}

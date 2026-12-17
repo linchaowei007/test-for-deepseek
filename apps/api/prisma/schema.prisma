@@ -32,6 +32,17 @@ enum PaymentStatus {
   SUCCESS
 }
 
+enum CouponStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CustomerCouponStatus {
+  AVAILABLE
+  LOCKED
+  USED
+}
+
 model Store {
   id               String    @id @default(cuid())
   name             String
@@ -103,7 +114,8 @@ model Customer {
   nickname  String?
   createdAt DateTime @default(now()) @map("created_at")
 
-  orders Order[]
+  orders          Order[]
+  customerCoupons CustomerCoupon[]
 
   @@map("customers")
 }
@@ -115,6 +127,11 @@ model Order {
   storeId        String      @map("store_id")
   status         OrderStatus @default(PENDING_PAYMENT)
   totalCents     Int         @map("total_cents")
+  discountCents  Int         @default(0) @map("discount_cents")
+  customerCouponId     String? @map("customer_coupon_id")
+  couponTitle          String? @map("coupon_title")
+  couponThresholdCents Int?    @map("coupon_threshold_cents")
+  couponDiscountCents  Int?    @map("coupon_discount_cents")
   receiverName   String      @map("receiver_name")
   receiverPhone  String      @map("receiver_phone")
   addressDetail  String      @map("address_detail") @db.Text
@@ -128,15 +145,17 @@ model Order {
   cancelledAt    DateTime?   @map("cancelled_at")
   deletedAt      DateTime?   @map("deleted_at")
 
-  customer   Customer         @relation(fields: [customerId], references: [id])
-  store      Store            @relation(fields: [storeId], references: [id])
-  items      OrderItem[]
-  statusLogs OrderStatusLog[]
-  payments   Payment[]
+  customer       Customer         @relation(fields: [customerId], references: [id])
+  store          Store            @relation(fields: [storeId], references: [id])
+  customerCoupon CustomerCoupon?  @relation(fields: [customerCouponId], references: [id])
+  items          OrderItem[]
+  statusLogs     OrderStatusLog[]
+  payments       Payment[]
 
   @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
   @@index([storeId, status])
+  @@index([customerCouponId])
   @@map("orders")
 }
 
@@ -185,4 +204,45 @@ model Payment {
 
   @@index([orderId])
   @@map("payments")
+}
+
+model Coupon {
+  id             String       @id @default(cuid())
+  title          String
+  thresholdCents Int          @map("threshold_cents")
+  discountCents  Int          @map("discount_cents")
+  totalQuantity  Int          @map("total_quantity")
+  claimedCount   Int          @default(0) @map("claimed_count")
+  validFrom      DateTime     @map("valid_from")
+  validUntil     DateTime     @map("valid_until")
+  status         CouponStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+  deletedAt      DateTime?    @map("deleted_at")
+
+  customerCoupons CustomerCoupon[]
+
+  @@index([status, validFrom, validUntil])
+  @@map("coupons")
+}
+
+model CustomerCoupon {
+  id            String               @id @default(cuid())
+  couponId      String               @map("coupon_id")
+  customerId    String               @map("customer_id")
+  status        CustomerCouponStatus @default(AVAILABLE)
+  lockedOrderId String?              @unique @map("locked_order_id")
+  lockedAt      DateTime?            @map("locked_at")
+  usedOrderId   String?              @unique @map("used_order_id")
+  usedAt        DateTime?            @map("used_at")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  coupon   Coupon   @relation(fields: [couponId], references: [id])
+  customer Customer @relation(fields: [customerId], references: [id])
+  orders   Order[]
+
+  @@unique([couponId, customerId])
+  @@index([customerId, status])
+  @@map("customer_coupons")
 }

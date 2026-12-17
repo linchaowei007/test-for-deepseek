@@ -1,0 +1,54 @@
+.coupon-tabs {
+  display: flex;
+  gap: 16rpx;
+  margin-bottom: 20rpx;
+}
+
+.coupon-tab {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 72rpx;
+  border-radius: 16rpx;
+  background: #ffffff;
+  color: #6b7280;
+  font-size: 26rpx;
+}
+
+.coupon-tab--active {
+  background: #16a34a;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.coupon-card {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+
+.coupon-card--dim {
+  opacity: 0.65;
+}
+
+.coupon-card__amount {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 150rpx;
+  padding-right: 20rpx;
+  border-right: 1px dashed #e5e7eb;
+}
+
+.coupon-card__value {
+  color: #d9382f;
+  font-size: 40rpx;
+  font-weight: 700;
+}
+
+.coupon-card__body {
+  flex: 1;
+  min-width: 0;
+}

@@ -48,24 +48,40 @@ async function main(): Promise<void> {
   const productCount = await prisma.product.count({ where: { deletedAt: null } });
   if (productCount > 0) {
     console.log('products already exist, skip sample products');
-    return;
+  } else {
+    for (const sample of sampleProducts) {
+      await prisma.$transaction(async (tx) => {
+        const product = await tx.product.create({
+          data: { name: sample.name, description: sample.description },
+        });
+        const sku = await tx.sku.create({
+          data: {
+            productId: product.id,
+            name: sample.sku.name,
+            priceCents: sample.sku.priceCents,
+          },
+        });
+        await inventoryService.setStock(tx, store.id, sku.id, sample.sku.stock);
+        console.log(`product: ${product.id} sku: ${sku.id} ${product.name} ${sku.name}`);
+      });
+    }
   }
 
-  for (const sample of sampleProducts) {
-    await prisma.$transaction(async (tx) => {
-      const product = await tx.product.create({
-        data: { name: sample.name, description: sample.description },
-      });
-      const sku = await tx.sku.create({
-        data: {
-          productId: product.id,
-          name: sample.sku.name,
-          priceCents: sample.sku.priceCents,
-        },
-      });
-      await inventoryService.setStock(tx, store.id, sku.id, sample.sku.stock);
-      console.log(`product: ${product.id} sku: ${sku.id} ${product.name} ${sku.name}`);
+  const couponCount = await prisma.coupon.count({ where: { deletedAt: null } });
+  if (couponCount === 0) {
+    const coupon = await prisma.coupon.create({
+      data: {
+        title: '满 30 减 5',
+        thresholdCents: 3000,
+        discountCents: 500,
+        totalQuantity: 100,
+        validFrom: new Date(Date.now() - 24 * 60 * 60 * 1000),
+        validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      },
     });
+    console.log(`coupon: ${coupon.id} ${coupon.title}`);
+  } else {
+    console.log('coupons already exist, skip sample coupon');
   }
 }
 

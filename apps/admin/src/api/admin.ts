@@ -57,6 +57,8 @@ export interface AdminOrder {
   orderNo: string;
   status: string;
   totalCents: number;
+  discountCents: number;
+  couponTitle?: string | null;
   receiverName: string;
   receiverPhone: string;
   createdAt: string;
@@ -90,12 +92,46 @@ export interface AdminOrderDetail extends AdminOrder {
   remark: string | null;
   cancelledAt: string | null;
   updatedAt: string;
+  customerCouponId: string | null;
+  couponTitle: string | null;
+  couponThresholdCents: number | null;
+  couponDiscountCents: number | null;
   items: OrderItem[];
   statusLogs: OrderStatusLog[];
   payments: OrderPayment[];
 }
 
 export type OrderTransitionTarget = 'PICKING' | 'DELIVERING' | 'COMPLETED';
+
+export interface AdminCoupon {
+  id: string;
+  title: string;
+  thresholdCents: number;
+  discountCents: number;
+  totalQuantity: number;
+  claimedCount: number;
+  usedCount: number;
+  validFrom: string;
+  validUntil: string;
+  status: 'ACTIVE' | 'INACTIVE';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCouponPayload {
+  title: string;
+  thresholdCents: number;
+  discountCents: number;
+  totalQuantity: number;
+  validFrom: string;
+  validUntil: string;
+}
+
+export interface AdminCustomer {
+  id: string;
+  nickname: string | null;
+  createdAt: string;
+}
 
 export const adminApi = {
   listStores(): Promise<Store[]> {
@@ -143,5 +179,29 @@ export const adminApi = {
         body: JSON.stringify({ toStatus }),
       },
     ).then((res) => res.data);
+  },
+  listCoupons(): Promise<AdminCoupon[]> {
+    return request<AdminCoupon[]>('/admin/coupons').then((res) => res.data);
+  },
+  createCoupon(payload: CreateCouponPayload): Promise<AdminCoupon> {
+    return request<AdminCoupon>('/admin/coupons', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  updateCouponStatus(couponId: string, status: AdminCoupon['status']): Promise<AdminCoupon> {
+    return request<AdminCoupon>(`/admin/coupons/${encodeURIComponent(couponId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }).then((res) => res.data);
+  },
+  issueCoupon(couponId: string, customerId: string): Promise<unknown> {
+    return request<unknown>(`/admin/coupons/${encodeURIComponent(couponId)}/issue`, {
+      method: 'POST',
+      body: JSON.stringify({ customerId }),
+    }).then((res) => res.data);
+  },
+  listCustomers(): Promise<AdminCustomer[]> {
+    return request<AdminCustomer[]>('/admin/customers').then((res) => res.data);
   },
 };

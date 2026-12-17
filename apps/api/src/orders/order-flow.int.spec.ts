@@ -4,6 +4,7 @@ import { OrderStatus, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@supermarket/shared';
 import { PricingService } from '../cart/pricing.service';
+import { CouponService } from '../coupons/coupon.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { PaymentsService } from '../payments/payments.service';
@@ -20,9 +21,15 @@ for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../
 const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
 const inventoryService = new InventoryService(prismaService);
-const pricingService = new PricingService(prismaService);
-const ordersService = new OrdersService(prismaService, pricingService, inventoryService);
-const paymentsService = new PaymentsService(prismaService, new WechatPayService());
+const couponService = new CouponService(prismaService);
+const pricingService = new PricingService(prismaService, couponService);
+const ordersService = new OrdersService(
+  prismaService,
+  pricingService,
+  inventoryService,
+  couponService,
+);
+const paymentsService = new PaymentsService(prismaService, new WechatPayService(), couponService);
 
 let storeId = '';
 let productId = '';

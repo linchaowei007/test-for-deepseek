@@ -1,14 +1,24 @@
 import type { Prisma } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
+import { CouponPreview, CouponService } from '../coupons/coupon.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildQuoteLines, normalizeItems, type QuoteItemInput, type QuoteResult } from './pricing';
 
 type PricingDb = Pick<Prisma.TransactionClient, 'store' | 'sku'>;
 
+export interface QuotePreviewResult extends QuoteResult {
+  discountCents: number;
+  payableCents: number;
+  coupon: Omit<CouponPreview, 'payableCents'> | null;
+}
+
 @Injectable()
 export class PricingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly couponService: CouponService,
+  ) {}
 
   async quote(
     storeId: string,
@@ -48,5 +58,37 @@ export class PricingService {
     }));
 
     return buildQuoteLines(pricedSkus, normalizedItems);
+  }
+
+  async quoteForCustomer(
+    customerId: string,
+    storeId: string,
+    items: QuoteItemInput[],
+    customerCouponId?: string,
+  ): Promise<QuotePreviewResult> {
+    const quote = await this.quote(storeId, items);
+    if (!customerCouponId) {
+      return {
+        ...quote,
+        discountCents: 0,
+        payableCents: quote.totalCents,
+        coupon: null,
+      };
+    }
+
+    const preview = await this.couponService.preview(customerId, customerCouponId, quote.totalCents);
+    return {
+      ...quote,
+      discountCents: preview.discountCents,
+      payableCents: preview.payableCents,
+      coupon: {
+        customerCouponId: preview.customerCouponId,
+        couponId: preview.couponId,
+        title: preview.title,
+        thresholdCents: preview.thresholdCents,
+        couponDiscountCents: preview.couponDiscountCents,
+        discountCents: preview.discountCents,
+      },
+    };
   }
 }

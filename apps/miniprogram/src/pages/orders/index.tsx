@@ -52,7 +52,7 @@ export default function OrdersPage() {
     }
     const modal = await Taro.showModal({
       title: '取消订单',
-      content: '确认取消该订单吗？预占库存将自动释放。',
+      content: '确认取消该订单吗？预占库存和优惠券将自动释放。',
       confirmText: '确认取消',
       cancelText: '再想想',
     });
@@ -125,9 +125,17 @@ export default function OrdersPage() {
               </View>
             ))}
             <View className='divider' />
+            {order.couponTitle && order.discountCents > 0 ? (
+              <View className='row-between' style={{ marginBottom: '8rpx' }}>
+                <Text className='muted'>{order.couponTitle}</Text>
+                <Text className='muted'>-{formatPrice(order.discountCents)}</Text>
+              </View>
+            ) : null}
             <View className='row-between'>
               <Text className='muted'>{formatDateTime(order.createdAt)}</Text>
-              <Text className='price'>{formatPrice(order.totalCents)}</Text>
+              <Text className='price'>
+                {formatPrice(order.totalCents - order.discountCents)}
+              </Text>
             </View>
             <View className='btn-row'>
               {pending ? (

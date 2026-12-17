@@ -10,3 +10,22 @@
 .checkout-line:last-of-type {
   border-bottom: none;
 }
+
+.checkout-coupon {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 16rpx 18rpx;
+  margin-top: 12rpx;
+  border: 2rpx solid #eef0f2;
+  border-radius: 16rpx;
+}
+
+.checkout-coupon--selected {
+  border-color: #16a34a;
+  background: #f2fbf5;
+}
+
+.checkout-coupon--disabled {
+  opacity: 0.55;
+}

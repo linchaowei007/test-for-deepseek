@@ -1,6 +1,8 @@
 import { request } from './http';
 import type {
+  AvailableCoupon,
   CreateOrderPayload,
+  MyCoupon,
   OrderDetail,
   OrderSummary,
   PayResult,
@@ -42,10 +44,11 @@ export async function getStorefront(storeId: string): Promise<StorefrontResponse
 export async function quoteCart(
   storeId: string,
   items: Array<{ skuId: string; quantity: number }>,
+  customerCouponId?: string,
 ): Promise<QuoteResponse> {
   return request<QuoteResponse>('/cart/quote', {
     method: 'POST',
-    data: { storeId, items },
+    data: customerCouponId ? { storeId, items, customerCouponId } : { storeId, items },
   });
 }
 
@@ -78,5 +81,19 @@ export async function mockPay(orderId: string): Promise<PayResult> {
   return request<PayResult>('/payments/wechat/mock-pay', {
     method: 'POST',
     data: { orderId },
+  });
+}
+
+export async function listAvailableCoupons(): Promise<AvailableCoupon[]> {
+  return request<AvailableCoupon[]>('/coupons/available');
+}
+
+export async function listMyCoupons(): Promise<MyCoupon[]> {
+  return request<MyCoupon[]>('/coupons/mine');
+}
+
+export async function claimCoupon(couponId: string): Promise<MyCoupon> {
+  return request<MyCoupon>(`/coupons/${encodeURIComponent(couponId)}/claim`, {
+    method: 'POST',
   });
 }

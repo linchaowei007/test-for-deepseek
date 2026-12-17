@@ -8,6 +8,7 @@ export const quoteItemSchema = z.strictObject({
 export const quoteSchema = z.strictObject({
   storeId: z.string().min(1),
   items: z.array(quoteItemSchema).min(1).max(100),
+  customerCouponId: z.string().min(1).optional(),
 });
 
 export type QuoteDto = z.infer<typeof quoteSchema>;

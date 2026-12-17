@@ -54,7 +54,7 @@ export default function OrderDetailPage() {
     }
     const modal = await Taro.showModal({
       title: '取消订单',
-      content: '确认取消该订单吗？预占库存将自动释放。',
+      content: '确认取消该订单吗？预占库存和优惠券将自动释放。',
       confirmText: '确认取消',
       cancelText: '再想想',
     });
@@ -97,7 +97,7 @@ export default function OrderDetailPage() {
             <View className='row-between'>
               <Text className='title'>{orderStatusLabel(order.status)}</Text>
               <Text className='price' style={{ fontSize: '36rpx' }}>
-                {formatPrice(order.totalCents)}
+                {formatPrice(order.totalCents - order.discountCents)}
               </Text>
             </View>
             <View className='divider' />
@@ -166,8 +166,23 @@ export default function OrderDetailPage() {
             ))}
             <View className='divider' />
             <View className='row-between'>
+              <Text className='muted'>商品合计</Text>
+              <Text>{formatPrice(order.totalCents)}</Text>
+            </View>
+            {order.discountCents > 0 ? (
+              <View className='row-between' style={{ marginTop: '12rpx' }}>
+                <Text className='muted'>
+                  优惠券{order.couponTitle ? `（${order.couponTitle}）` : ''}
+                </Text>
+                <Text style={{ color: '#d9382f' }}>-{formatPrice(order.discountCents)}</Text>
+              </View>
+            ) : null}
+            <View className='divider' />
+            <View className='row-between'>
               <Text className='subtitle'>实付金额</Text>
-              <Text className='price'>{formatPrice(order.totalCents)}</Text>
+              <Text className='price'>
+                {formatPrice(order.totalCents - order.discountCents)}
+              </Text>
             </View>
           </View>
 

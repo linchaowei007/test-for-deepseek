@@ -107,6 +107,9 @@ export default function Index() {
               <Text>购物车</Text>
               {cartCount > 0 ? <Text className='index-nav__badge'>{cartCount}</Text> : null}
             </View>
+            <View className='index-nav__item' onClick={() => void Taro.navigateTo({ url: '/pages/coupons/index' })}>
+              <Text>领券中心</Text>
+            </View>
             <View className='index-nav__item' onClick={() => void Taro.navigateTo({ url: '/pages/orders/index' })}>
               <Text>我的订单</Text>
             </View>

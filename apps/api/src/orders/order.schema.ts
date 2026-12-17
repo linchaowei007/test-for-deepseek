@@ -17,6 +17,7 @@ export const createOrderSchema = z.strictObject({
     longitude: z.number().min(-180).max(180),
   }),
   remark: z.string().trim().max(200).optional(),
+  customerCouponId: z.string().min(1).optional(),
 });
 
 export type CreateOrderDto = z.infer<typeof createOrderSchema>;

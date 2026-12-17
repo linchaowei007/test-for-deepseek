@@ -1,11 +1,12 @@
 import { Input, Text, Textarea, View } from '@tarojs/components';
-import Taro, { useLoad } from '@tarojs/taro';
+import Taro, { useDidShow } from '@tarojs/taro';
 import { useRef, useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
 import { getErrorMessage } from '../../api/http';
-import { createOrder, getDefaultStore, mockPay, quoteCart } from '../../api/shop';
-import type { QuoteResponse, StoreInfo } from '../../api/types';
+import { createOrder, getDefaultStore, listMyCoupons, mockPay, quoteCart } from '../../api/shop';
+import type { MyCoupon, QuoteResponse, StoreInfo } from '../../api/types';
 import { clearCart, getCart, type CartItem } from '../../cart';
+import { formatDateTime } from '../../utils/format';
 import './index.scss';
 
 function newIdempotencyKey(): string {
@@ -16,6 +17,9 @@ export default function CheckoutPage() {
   const [store, setStore] = useState<StoreInfo | null>(null);
   const [items, setItems] = useState<CartItem[]>([]);
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
+  const [coupons, setCoupons] = useState<MyCoupon[]>([]);
+  const [selectedCouponId, setSelectedCouponId] = useState('');
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -38,11 +42,20 @@ export default function CheckoutPage() {
     try {
       const storeInfo = await getDefaultStore();
       setStore(storeInfo);
-      const result = await quoteCart(
-        storeInfo.id,
-        cartItems.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
-      );
+      const [result, myCoupons] = await Promise.all([
+        quoteCart(
+          storeInfo.id,
+          cartItems.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
+        ),
+        listMyCoupons(),
+      ]);
       setQuote(result);
+      setSelectedCouponId('');
+      setCoupons(
+        myCoupons.filter(
+          (coupon) => coupon.status === 'AVAILABLE' && !coupon.expired && !coupon.notStarted,
+        ),
+      );
     } catch (err) {
       setError(getErrorMessage(err, '获取订单报价失败'));
     } finally {
@@ -50,7 +63,31 @@ export default function CheckoutPage() {
     }
   }
 
-  useLoad(() => {
+  async function selectCoupon(coupon: MyCoupon | null): Promise<void> {
+    if (applyingCoupon || !store || items.length === 0) {
+      return;
+    }
+    const nextCouponId = coupon?.id ?? '';
+    if (nextCouponId === selectedCouponId) {
+      return;
+    }
+    setApplyingCoupon(true);
+    try {
+      const result = await quoteCart(
+        store.id,
+        items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
+        nextCouponId || undefined,
+      );
+      setQuote(result);
+      setSelectedCouponId(nextCouponId);
+    } catch (err) {
+      void Taro.showToast({ title: getErrorMessage(err, '优惠券不可用'), icon: 'none' });
+    } finally {
+      setApplyingCoupon(false);
+    }
+  }
+
+  useDidShow(() => {
     void load();
   });
 
@@ -90,6 +127,7 @@ export default function CheckoutPage() {
             longitude: store.longitude,
           },
           remark: remark.trim() || undefined,
+          customerCouponId: selectedCouponId || undefined,
         },
         key,
       );
@@ -99,7 +137,7 @@ export default function CheckoutPage() {
       try {
         const modal = await Taro.showModal({
           title: '订单已创建',
-          content: `应付 ${formatPrice(order.totalCents)}，是否立即模拟支付？`,
+          content: `应付 ${formatPrice(order.totalCents - order.discountCents)}，是否立即模拟支付？`,
           confirmText: '模拟支付',
           cancelText: '稍后支付',
         });
@@ -235,11 +273,90 @@ export default function CheckoutPage() {
               ))}
               <View className='divider' />
               <View className='row-between'>
-                <Text className='subtitle'>合计</Text>
+                <Text className='subtitle'>商品合计</Text>
+                <Text className='subtitle'>{formatPrice(quote.totalCents)}</Text>
+              </View>
+              {quote.discountCents > 0 ? (
+                <View className='row-between' style={{ marginTop: '12rpx' }}>
+                  <Text className='subtitle'>优惠券抵扣</Text>
+                  <Text className='subtitle' style={{ color: '#d9382f' }}>
+                    -{formatPrice(quote.discountCents)}
+                  </Text>
+                </View>
+              ) : null}
+              <View className='divider' />
+              <View className='row-between'>
+                <Text className='subtitle'>应付金额</Text>
                 <Text className='price' style={{ fontSize: '36rpx' }}>
-                  {formatPrice(quote.totalCents)}
+                  {formatPrice(quote.payableCents)}
                 </Text>
               </View>
+            </View>
+          ) : null}
+
+          {quote ? (
+            <View className='card'>
+              <View className='row-between' style={{ marginBottom: '12rpx' }}>
+                <Text className='title'>优惠券</Text>
+                <Text
+                  className='muted'
+                  onClick={() => void Taro.navigateTo({ url: '/pages/coupons/index' })}
+                >
+                  去领券
+                </Text>
+              </View>
+              {coupons.length === 0 ? (
+                <View className='muted'>暂无可用优惠券</View>
+              ) : (
+                coupons.map((coupon) => {
+                  const eligible = coupon.thresholdCents <= quote.totalCents;
+                  const selected = coupon.id === selectedCouponId;
+                  return (
+                    <View
+                      key={coupon.id}
+                      className={`checkout-coupon ${
+                        selected ? 'checkout-coupon--selected' : ''
+                      } ${!eligible || applyingCoupon ? 'checkout-coupon--disabled' : ''}`}
+                      onClick={() => {
+                        if (!eligible || applyingCoupon) {
+                          return;
+                        }
+                        void selectCoupon(selected ? null : coupon);
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <View className='subtitle'>{coupon.title}</View>
+                        <View className='muted'>
+                          满 {formatPrice(coupon.thresholdCents)} 减{' '}
+                          {formatPrice(coupon.discountCents)} · 有效期至{' '}
+                          {formatDateTime(coupon.validUntil)}
+                        </View>
+                        {!eligible ? (
+                          <View className='muted'>
+                            还差 {formatPrice(coupon.thresholdCents - quote.totalCents)} 可用
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text className={`tag ${selected ? '' : 'tag--muted'}`}>
+                        {selected
+                          ? `已减 ${formatPrice(quote.discountCents)}`
+                          : eligible
+                            ? '使用'
+                            : '未达门槛'}
+                      </Text>
+                    </View>
+                  );
+                })
+              )}
+              {selectedCouponId ? (
+                <View
+                  className='muted'
+                  style={{ marginTop: '12rpx' }}
+                  onClick={() => void selectCoupon(null)}
+                >
+                  不使用优惠券
+                </View>
+              ) : null}
             </View>
           ) : null}
 
@@ -247,7 +364,7 @@ export default function CheckoutPage() {
             <View>
               <View className='muted'>应付金额</View>
               <View className='price' style={{ fontSize: '38rpx' }}>
-                {quote ? formatPrice(quote.totalCents) : '-'}
+                {quote ? formatPrice(quote.payableCents) : '-'}
               </View>
             </View>
             <View

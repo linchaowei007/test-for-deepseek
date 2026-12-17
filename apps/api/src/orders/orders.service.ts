@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode, type OrderStatus } from '@supermarket/shared';
 import { normalizeItems } from '../cart/pricing';
 import { PricingService } from '../cart/pricing.service';
+import { CouponService } from '../coupons/coupon.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { isWithinDeliveryRange } from '../stores/delivery';
@@ -30,6 +31,7 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly pricingService: PricingService,
     private readonly inventoryService: InventoryService,
+    private readonly couponService: CouponService,
   ) {}
 
   async createOrder(
@@ -66,16 +68,31 @@ export class OrdersService {
         }
 
         const quote = await this.pricingService.quote(input.storeId, input.items, tx);
+        const now = new Date();
+        const couponPreview = input.customerCouponId
+          ? await this.couponService.preview(
+              customerId,
+              input.customerCouponId,
+              quote.totalCents,
+              tx,
+              now,
+            )
+          : null;
         const normalizedItems = normalizeItems(input.items);
         await this.inventoryService.reserve(tx, input.storeId, normalizedItems);
 
-        return tx.order.create({
+        const order = await tx.order.create({
           data: {
             orderNo: generateOrderNo(),
             customerId,
             storeId: input.storeId,
             status: PrismaOrderStatus.PENDING_PAYMENT,
             totalCents: quote.totalCents,
+            discountCents: couponPreview?.discountCents ?? 0,
+            customerCouponId: couponPreview?.customerCouponId ?? null,
+            couponTitle: couponPreview?.title ?? null,
+            couponThresholdCents: couponPreview?.thresholdCents ?? null,
+            couponDiscountCents: couponPreview?.couponDiscountCents ?? null,
             receiverName: input.address.receiverName,
             receiverPhone: input.address.receiverPhone,
             addressDetail: input.address.detail,
@@ -103,6 +120,17 @@ export class OrdersService {
           },
           include: orderDetailInclude,
         });
+
+        if (couponPreview) {
+          await this.couponService.lockForOrder(tx, {
+            customerCouponId: couponPreview.customerCouponId,
+            customerId,
+            orderId: order.id,
+            now,
+          });
+        }
+
+        return order;
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -182,6 +210,7 @@ export class OrdersService {
         order.storeId,
         order.items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
       );
+      await this.couponService.releaseForOrder(tx, order);
 
       return tx.order.findUniqueOrThrow({
         where: { id: order.id },

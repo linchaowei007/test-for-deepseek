@@ -1,4 +1,4 @@
-import type { OrderStatus } from '@supermarket/shared';
+import type { CustomerCouponStatus, OrderStatus } from '@supermarket/shared';
 
 export interface StoreInfo {
   id: string;
@@ -38,10 +38,22 @@ export interface QuoteLine {
   subtotalCents: number;
 }
 
+export interface QuoteCoupon {
+  customerCouponId: string;
+  couponId: string;
+  title: string;
+  thresholdCents: number;
+  couponDiscountCents: number;
+  discountCents: number;
+}
+
 export interface QuoteResponse {
   storeId: string;
   lines: QuoteLine[];
   totalCents: number;
+  discountCents: number;
+  payableCents: number;
+  coupon: QuoteCoupon | null;
 }
 
 export interface OrderItem {
@@ -76,6 +88,9 @@ export interface OrderSummary {
   orderNo: string;
   status: OrderStatus;
   totalCents: number;
+  discountCents: number;
+  customerCouponId?: string | null;
+  couponTitle?: string | null;
   createdAt: string;
   items: OrderItem[];
 }
@@ -89,6 +104,10 @@ export interface OrderDetail extends OrderSummary {
   remark: string | null;
   paidAt: string | null;
   cancelledAt: string | null;
+  customerCouponId: string | null;
+  couponTitle: string | null;
+  couponThresholdCents: number | null;
+  couponDiscountCents: number | null;
   statusLogs: OrderStatusLog[];
   payments: PaymentRecord[];
 }
@@ -104,6 +123,38 @@ export interface CreateOrderPayload {
     longitude: number;
   };
   remark?: string;
+  customerCouponId?: string;
+}
+
+export interface AvailableCoupon {
+  id: string;
+  title: string;
+  thresholdCents: number;
+  discountCents: number;
+  totalQuantity: number;
+  claimedCount: number;
+  remainingQuantity: number;
+  validFrom: string;
+  validUntil: string;
+  status: 'ACTIVE' | 'INACTIVE';
+  claimedByMe: boolean;
+}
+
+export interface MyCoupon {
+  id: string;
+  couponId: string;
+  title: string;
+  thresholdCents: number;
+  discountCents: number;
+  validFrom: string;
+  validUntil: string;
+  status: CustomerCouponStatus;
+  expired: boolean;
+  notStarted: boolean;
+  lockedOrderId: string | null;
+  usedOrderId: string | null;
+  createdAt: string;
+  usedAt: string | null;
 }
 
 export interface PayResult {

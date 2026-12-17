@@ -4,6 +4,7 @@ export default defineAppConfig({
     'pages/product/index',
     'pages/cart/index',
     'pages/checkout/index',
+    'pages/coupons/index',
     'pages/orders/index',
     'pages/order-detail/index',
   ],

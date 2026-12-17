@@ -1,6 +1,7 @@
 import { OrderStatus, Prisma } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
+import { CouponService } from '../coupons/coupon.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
@@ -18,6 +19,7 @@ export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly wechatPayService: WechatPayService,
+    private readonly couponService: CouponService,
   ) {}
 
   async mockPay(customerId: string, orderId: string): Promise<PaymentCallbackResult> {
@@ -48,7 +50,7 @@ export class PaymentsService {
     const payload = {
       orderNo: order.orderNo,
       transactionId: `mock-${order.orderNo}`,
-      amountCents: order.totalCents,
+      amountCents: order.totalCents - order.discountCents,
     };
     const signature = this.wechatPayService.computeMockSignature(payload);
     return this.handleWechatCallback(payload, signature);
@@ -84,7 +86,7 @@ export class PaymentsService {
         if (!order) {
           throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
         }
-        if (order.totalCents !== input.amountCents) {
+        if (order.totalCents - order.discountCents !== input.amountCents) {
           throw new AppError(ErrorCode.PAYMENT_FAILED, '支付金额与订单金额不一致', 400);
         }
 
@@ -106,6 +108,7 @@ export class PaymentsService {
             remark: `微信支付成功(${input.transactionId})`,
           },
         });
+        await this.couponService.redeemForOrder(tx, order);
         await tx.payment.create({
           data: {
             orderId: order.id,
