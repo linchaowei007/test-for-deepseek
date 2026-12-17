@@ -296,6 +296,10 @@ export class RefundService {
           if (updated.count !== 1) {
             throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
           }
+          await tx.refundOrder.update({
+            where: { id: refund.id },
+            data: { fromStatus: order.status },
+          });
           await tx.orderStatusLog.create({
             data: {
               orderId: order.id,
@@ -310,7 +314,10 @@ export class RefundService {
         }
       }
 
-      return { alreadyDone: false as const, refund };
+      return {
+        alreadyDone: false as const,
+        refund: { ...refund, fromStatus: order.status },
+      };
     });
 
     if (prepared.alreadyDone) {

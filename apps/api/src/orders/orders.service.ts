@@ -337,6 +337,13 @@ export class OrdersService {
 
       OrderStateMachine.assertAdminTransition(order.status, targetStatus);
 
+      const pendingRefundCount = await tx.refundOrder.count({
+        where: { orderId: order.id, status: 'PENDING' },
+      });
+      if (pendingRefundCount > 0) {
+        throw new AppError(ErrorCode.CONFLICT, '订单存在待处理退款，暂不能流转履约状态', 409);
+      }
+
       if (targetStatus === PrismaOrderStatus.DELIVERING) {
         const unweighedItem = await tx.orderItem.findFirst({
           where: {

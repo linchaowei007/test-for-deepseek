@@ -335,7 +335,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 }
 ```
 
-处理规则：验签失败返回 `401 PAYMENT_FAILED`；校验退款金额；`providerRefundNo` 唯一；重复回调返回 `idempotent: true` 且不重复变更订单状态或写状态日志。退款成功时按累计成功退款金额判断：累计等于实付金额则 `REFUNDING → REFUNDED`；部分退款则按退款单 `fromStatus` 恢复原订单状态（如 `PAID` / `PICKING` / `DELIVERING` / `COMPLETED`）以便后续履约或继续退款；退款失败时同样恢复原状态。`LATE_PAYMENT` 退款不改变已取消订单的状态。
+处理规则：验签失败返回 `401 PAYMENT_FAILED`；校验退款金额；`providerRefundNo` 唯一；重复回调返回 `idempotent: true` 且不重复变更订单状态或写状态日志。退款成功时按累计成功退款金额判断：累计等于实付金额则 `REFUNDING → REFUNDED`；部分退款则按退款单在进入 `REFUNDING` 时记录的实际前态 `fromStatus` 恢复订单状态（如 `PAID` / `PICKING` / `DELIVERING` / `COMPLETED`）以便后续履约或继续退款；退款失败时同样恢复该实际前态。`LATE_PAYMENT` 退款不改变已取消订单的状态。
 
 ### 称重商品多退少补
 
@@ -375,6 +375,6 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | POST | `/api/v1/admin/coupons/:couponId/issue` | 向指定顾客发放优惠券：`{ "customerId": "cuid" }`，遵循每人每券限领一张与库存约束 |
 | GET | `/api/v1/admin/customers` | 顾客列表（管理端发券选择顾客使用） |
 
-履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`，复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
+履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`（管理端专用固定流转表，`REFUNDING` 等非履约状态一律拒绝），复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`；订单存在 `PENDING` 退款单时返回 `409 CONFLICT`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
 
-订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到原履约状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。
+订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。

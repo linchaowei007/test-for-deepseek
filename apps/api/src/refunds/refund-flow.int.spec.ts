@@ -358,6 +358,66 @@ describe('Refund flow (integration)', () => {
     ]);
   });
 
+  it('blocks admin fulfillment while a refund request is pending', async () => {
+    const order = await createPieceOrder(2);
+    await payOrder(order.id);
+    const pending = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '待审核售后',
+    });
+
+    await expect(
+      ordersService.transitionOrderForAdmin(order.id, 'PICKING'),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    await refundService.rejectRefund(pending.id, '不符合条件');
+    const picking = await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+    expect(picking.status).toBe(OrderStatus.PICKING);
+  });
+
+  it('restores the actual status before refunding instead of a stale request status', async () => {
+    const order = await createPieceOrder(2);
+    await payOrder(order.id);
+    const pending = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '历史脏数据复现',
+    });
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: OrderStatus.COMPLETED },
+    });
+
+    const spy = vi.spyOn(wechatPayService, 'requestRefund').mockImplementationOnce(() => {
+      throw new Error('simulated async wechat refund');
+    });
+    try {
+      await expect(refundService.approveRefund(pending.id)).rejects.toThrow(
+        'simulated async wechat refund',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    const refunding = await prisma.refundOrder.findUniqueOrThrow({ where: { id: pending.id } });
+    expect(refunding.fromStatus).toBe(OrderStatus.COMPLETED);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.REFUNDING);
+
+    const rejected = await refundService.rejectRefund(pending.id, '审核不通过');
+    expect(rejected.orderStatus).toBe(OrderStatus.COMPLETED);
+    expect(rejected.fromStatus).toBe(OrderStatus.COMPLETED);
+    const logs = await prisma.orderStatusLog.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(logs.slice(-2).map((log) => log.toStatus)).toEqual([
+      OrderStatus.REFUNDING,
+      OrderStatus.COMPLETED,
+    ]);
+    expect(logs.at(-2)?.fromStatus).toBe(OrderStatus.COMPLETED);
+  });
+
   it('blocks admin fulfillment transitions while the order is refunding', async () => {
     const order = await createPieceOrder(2);
     await payOrder(order.id);
