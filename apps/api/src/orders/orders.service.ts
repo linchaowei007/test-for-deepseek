@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { isWithinDeliveryRange } from '../stores/delivery';
 import { generateOrderNo } from './order-no';
 import { OrderStateMachine } from './order-state-machine';
+import { getOrderPaymentTimeoutMs } from './order-expiry.config';
 import type { CreateOrderDto } from './order.schema';
 
 const ADMIN_TRANSITION_REMARKS: Record<string, string> = {
@@ -24,6 +25,14 @@ const orderDetailInclude = {
 } satisfies Prisma.OrderInclude;
 
 type OrderDetail = Prisma.OrderGetPayload<{ include: typeof orderDetailInclude }>;
+
+interface CancellableOrder {
+  id: string;
+  storeId: string;
+  status: PrismaOrderStatus;
+  customerCouponId: string | null;
+  items: Array<{ skuId: string; quantity: number }>;
+}
 
 @Injectable()
 export class OrdersService {
@@ -100,6 +109,7 @@ export class OrdersService {
             longitude: input.address.longitude,
             remark: input.remark ?? null,
             idempotencyKey,
+            payExpireAt: new Date(now.getTime() + getOrderPaymentTimeoutMs()),
             items: {
               create: quote.lines.map((line) => ({
                 skuId: line.skuId,
@@ -187,36 +197,85 @@ export class OrdersService {
         throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
       }
 
-      OrderStateMachine.assertTransition(order.status, PrismaOrderStatus.CANCELLED);
-
-      const updated = await tx.order.updateMany({
-        where: { id: order.id, status: order.status },
-        data: { status: PrismaOrderStatus.CANCELLED, cancelledAt: new Date() },
-      });
-      if (updated.count !== 1) {
+      const cancelled = await this.cancelInTransaction(
+        tx,
+        order,
+        '用户取消订单',
+        new Date(),
+      );
+      if (!cancelled) {
         throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
       }
-
-      await tx.orderStatusLog.create({
-        data: {
-          orderId: order.id,
-          fromStatus: order.status,
-          toStatus: PrismaOrderStatus.CANCELLED,
-          remark: '用户取消订单',
-        },
-      });
-      await this.inventoryService.release(
-        tx,
-        order.storeId,
-        order.items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
-      );
-      await this.couponService.releaseForOrder(tx, order);
 
       return tx.order.findUniqueOrThrow({
         where: { id: order.id },
         include: orderDetailInclude,
       });
     });
+  }
+
+  async expireOrder(orderId: string, now: Date = new Date()): Promise<OrderDetail | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findFirst({
+        where: { id: orderId, deletedAt: null },
+        include: { items: true },
+      });
+      if (
+        !order ||
+        order.status !== PrismaOrderStatus.PENDING_PAYMENT ||
+        order.payExpireAt > now
+      ) {
+        return null;
+      }
+
+      const cancelled = await this.cancelInTransaction(
+        tx,
+        order,
+        '超时未支付自动取消',
+        now,
+      );
+      if (!cancelled) {
+        return null;
+      }
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderDetailInclude,
+      });
+    });
+  }
+
+  private async cancelInTransaction(
+    tx: Prisma.TransactionClient,
+    order: CancellableOrder,
+    remark: string,
+    now: Date,
+  ): Promise<boolean> {
+    OrderStateMachine.assertTransition(order.status, PrismaOrderStatus.CANCELLED);
+
+    const updated = await tx.order.updateMany({
+      where: { id: order.id, status: order.status },
+      data: { status: PrismaOrderStatus.CANCELLED, cancelledAt: now },
+    });
+    if (updated.count !== 1) {
+      return false;
+    }
+
+    await tx.orderStatusLog.create({
+      data: {
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: PrismaOrderStatus.CANCELLED,
+        remark,
+      },
+    });
+    await this.inventoryService.release(
+      tx,
+      order.storeId,
+      order.items.map((item) => ({ skuId: item.skuId, quantity: item.quantity })),
+    );
+    await this.couponService.releaseForOrder(tx, order);
+    return true;
   }
 
   listAllOrders(status?: OrderStatus): Promise<

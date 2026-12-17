@@ -173,11 +173,11 @@
 3. 服务端重新计价并保存商品快照（名称、规格、单价）；
 4. 传入 `customerCouponId` 时由 `CouponService` 校验归属、`AVAILABLE` 状态、有效期与使用门槛，计算 `discountCents`，并在订单创建后原子锁定为 `LOCKED`；
 5. `InventoryService.reserve` 原子预占库存，库存不足返回 `INSUFFICIENT_STOCK`；
-6. 创建 `PENDING_PAYMENT` 订单并写入 `order_status_log`。
+6. 创建 `PENDING_PAYMENT` 订单并写入 `order_status_log`，同时按 `ORDER_PAYMENT_TIMEOUT_MINUTES`（默认 15 分钟）写入支付截止时间 `payExpireAt`。
 
 金额与快照字段：`totalCents` 为商品合计，`discountCents` 为实际优惠金额（不超过商品合计），应付金额为 `totalCents - discountCents`；使用优惠券时订单保存 `customerCouponId`、`couponTitle`、`couponThresholdCents`、`couponDiscountCents` 快照。优惠券规则错误码包括 `COUPON_NOT_FOUND`、`COUPON_NOT_OWNED`、`COUPON_UNAVAILABLE`、`COUPON_EXPIRED`、`COUPON_THRESHOLD_NOT_MET`；并发重复占用同一张券时仅一个订单成功，另一个事务回滚。
 
-响应 `data` 为订单详情（包含 `items`、`statusLogs`、`payments`）。
+响应 `data` 为订单详情（包含 `items`、`statusLogs`、`payments` 以及 `payExpireAt` 支付截止时间）。
 
 ### GET /api/v1/orders
 
@@ -190,6 +190,10 @@
 ### POST /api/v1/orders/:orderId/cancel
 
 需要顾客登录态。仅 `PENDING_PAYMENT` 订单可取消：状态机流转到 `CANCELLED`，写状态日志，调用 `InventoryService.release` 回补库存，并调用 `CouponService.releaseForOrder` 将订单锁定的优惠券从 `LOCKED` 释放回 `AVAILABLE`（清空 `lockedOrderId` / `lockedAt`）。
+
+### 订单支付超时自动取消
+
+`OrderExpiryService` 每 30 秒轮询一次（启动时也会立即扫描），查找 `status = PENDING_PAYMENT` 且 `payExpireAt <= now` 的订单并执行与用户取消相同的取消流程：在事务内条件更新 `PENDING_PAYMENT → CANCELLED`，写 `order_status_log`（备注“超时未支付自动取消”），调用 `InventoryService.release` 回补库存并调用 `CouponService.releaseForOrder` 释放优惠券。状态条件更新保证与支付回调、用户取消及重复扫描并发时仅有一次状态流转成功，不会重复释放库存或优惠券。支付截止时间由环境变量 `ORDER_PAYMENT_TIMEOUT_MINUTES` 配置（默认 15 分钟）。
 
 ### 优惠券接口（顾客端）
 

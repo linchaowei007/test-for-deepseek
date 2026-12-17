@@ -140,6 +140,7 @@ model Order {
   remark         String?     @db.Text
   idempotencyKey String      @map("idempotency_key")
   createdAt      DateTime    @default(now()) @map("created_at")
+  payExpireAt    DateTime    @map("pay_expire_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
   paidAt         DateTime?   @map("paid_at")
   cancelledAt    DateTime?   @map("cancelled_at")
@@ -155,6 +156,7 @@ model Order {
   @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
   @@index([storeId, status])
+  @@index([status, payExpireAt])
   @@index([customerCouponId])
   @@map("orders")
 }
