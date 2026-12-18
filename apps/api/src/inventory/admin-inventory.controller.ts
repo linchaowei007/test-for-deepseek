@@ -1,5 +1,7 @@
 import { Body, Controller, Put, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
+import { AdminRoles } from '../auth/admin-role.decorator';
+import { AdminRolesGuard } from '../auth/admin-roles.guard';
 import { AdminAuthGuard } from '../auth/admin-auth.guard';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { InventoryService } from './inventory.service';
@@ -13,7 +15,8 @@ const setStockSchema = z.strictObject({
 type SetStockDto = z.infer<typeof setStockSchema>;
 
 @Controller('admin/inventories')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
+@AdminRoles('ADMIN')
 export class AdminInventoryController {
   constructor(private readonly inventoryService: InventoryService) {}
 

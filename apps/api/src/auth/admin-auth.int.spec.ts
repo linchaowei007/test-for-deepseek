@@ -5,6 +5,7 @@ import { PrismaClient as PrismaClientCtor } from '@prisma/client';
 import type { ExecutionContext } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../prisma/prisma.service';
+import { AdminAccountsService } from './admin-accounts.service';
 import { ensureDefaultAdmin } from './admin-seed';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { AuthService } from './auth.service';
@@ -33,6 +34,7 @@ const originalEnv = {
 };
 
 let authService: AuthService;
+let accountsService: AdminAccountsService;
 let adminGuard: AdminAuthGuard;
 let customerGuard: CustomerAuthGuard;
 
@@ -91,6 +93,7 @@ beforeAll(() => {
   process.env.ADMIN_AUTH_SECRET = TEST_ADMIN_SECRET;
   process.env.WECHAT_LOGIN_MOCK = 'true';
   authService = new AuthService(prismaService);
+  accountsService = new AdminAccountsService(prismaService);
   adminGuard = new AdminAuthGuard(authService);
   customerGuard = new CustomerAuthGuard(authService);
 });
@@ -280,6 +283,154 @@ describe('Admin authentication (integration)', () => {
     expect(verifyPassword('SeedPassword123!', second.admin.passwordHash)).toBe(true);
     expect(verifyPassword('ChangedPassword456!', second.admin.passwordHash)).toBe(false);
     expect(await prisma.adminUser.count({ where: { username } })).toBe(1);
+  });
+
+  it('rejects an unknown username only after performing the scrypt check', async () => {
+    const started = performance.now();
+
+    await expect(
+      authService.adminLogin(
+        `missing-timing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        'AdminPass123!',
+      ),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(performance.now() - started).toBeGreaterThan(5);
+  });
+
+  it('locks a username and client address after repeated failed logins', async () => {
+    const username = `admin-ratelimit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    await createAdmin({ username, password: 'AdminPass123!' });
+    const ip = '203.0.113.10';
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await expect(authService.adminLogin(username, 'wrong-password', ip)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        httpStatus: 401,
+      });
+    }
+    await expect(authService.adminLogin(username, 'AdminPass123!', ip)).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      httpStatus: 429,
+      message: '登录失败次数过多，请稍后再试',
+    });
+    await expect(
+      authService.adminLogin(username, 'AdminPass123!', '203.0.113.11'),
+    ).resolves.toMatchObject({ admin: { username } });
+  });
+
+  it('resets the failed login counter after a successful login', async () => {
+    const username = `admin-ratelimit-reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    await createAdmin({ username, password: 'AdminPass123!' });
+    const ip = '198.51.100.20';
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await expect(authService.adminLogin(username, 'wrong-password', ip)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
+    await expect(authService.adminLogin(username, 'AdminPass123!', ip)).resolves.toMatchObject({
+      admin: { username },
+    });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await expect(authService.adminLogin(username, 'wrong-password', ip)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
+  });
+
+  it('changes the admin password only after verifying the current password', async () => {
+    const username = `admin-change-password-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const admin = await createAdmin({ username, password: 'AdminPass123!' });
+
+    await expect(
+      authService.changeAdminPassword(admin.id, 'WrongPassword123!', 'NewPassword456!'),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      httpStatus: 400,
+      message: '当前密码不正确',
+    });
+
+    await expect(
+      authService.changeAdminPassword(admin.id, 'AdminPass123!', 'NewPassword456!'),
+    ).resolves.toEqual({ updated: true });
+    await expect(authService.adminLogin(username, 'AdminPass123!')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    await expect(authService.adminLogin(username, 'NewPassword456!')).resolves.toMatchObject({
+      admin: { id: admin.id, username },
+    });
+
+    await expect(
+      authService.changeAdminPassword(admin.id, 'NewPassword456!', 'NewPassword456!'),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      httpStatus: 400,
+      message: '新密码不能与当前密码相同',
+    });
+  });
+
+  it('lists, creates, updates and resets admin accounts without exposing password hashes', async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const rootUsername = `accounts-root-${suffix}`;
+    const root = await createAdmin({ username: rootUsername, password: 'AdminPass123!' });
+    const deleted = await createAdmin({
+      username: `accounts-deleted-${suffix}`,
+      deletedAt: new Date(),
+    });
+
+    const created = await accountsService.createAccount({
+      username: `accounts-staff-${suffix}`,
+      password: 'StaffPass123!',
+      role: 'STAFF',
+    });
+    adminIds.push(created.id);
+    expect(created).toMatchObject({
+      username: `accounts-staff-${suffix}`,
+      role: 'STAFF',
+      isActive: true,
+    });
+    expect('passwordHash' in created).toBe(false);
+    await expect(
+      accountsService.createAccount({
+        username: `accounts-staff-${suffix}`,
+        password: 'AnotherPass123!',
+        role: 'STAFF',
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', httpStatus: 409 });
+
+    const listed = await accountsService.listAccounts();
+    expect(listed.some((account) => account.id === created.id)).toBe(true);
+    expect(listed.some((account) => account.id === deleted.id)).toBe(false);
+    expect(listed.every((account) => !('passwordHash' in account))).toBe(true);
+
+    await expect(
+      accountsService.updateAccount(root.id, root.id, { isActive: false }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', httpStatus: 400 });
+    await expect(
+      accountsService.updateAccount(root.id, root.id, { role: 'STAFF' }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', httpStatus: 400 });
+
+    const promoted = await accountsService.updateAccount(root.id, created.id, { role: 'ADMIN' });
+    expect(promoted.role).toBe('ADMIN');
+    const disabled = await accountsService.updateAccount(root.id, created.id, {
+      isActive: false,
+    });
+    expect(disabled.isActive).toBe(false);
+    await expect(
+      authService.adminLogin(created.username, 'StaffPass123!'),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await accountsService.updateAccount(root.id, created.id, { isActive: true });
+    await expect(
+      accountsService.resetPassword(created.id, 'ResetPass789!'),
+    ).resolves.toEqual({ updated: true });
+    await expect(
+      authService.adminLogin(created.username, 'StaffPass123!'),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      authService.adminLogin(created.username, 'ResetPass789!'),
+    ).resolves.toMatchObject({ admin: { id: created.id, role: 'ADMIN' } });
   });
 
   it('enforces the unique username constraint at the database level', async () => {

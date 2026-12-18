@@ -47,7 +47,7 @@ pnpm --filter admin dev        # 启动管理后台 http://localhost:5173
 pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram/dist
 ```
 
-管理后台使用独立的账号密码登录（`POST /api/v1/admin/auth/login`），登录 token 保存在浏览器 `localStorage`，有效期 12 小时，与小程序顾客 token 使用不同密钥且不可互换；已移除打包进前端的静态 `VITE_ADMIN_TOKEN` / `ADMIN_TOKEN`。管理接口细节见 [docs/api.md](docs/api.md)。
+管理后台使用独立的账号密码登录（`POST /api/v1/admin/auth/login`），登录 token 保存在浏览器 `localStorage`，有效期 12 小时，与小程序顾客 token 使用不同密钥且不可互换；已移除打包进前端的静态 `VITE_ADMIN_TOKEN` / `ADMIN_TOKEN`。管理后台支持 `ADMIN` / `STAFF` 角色权限、修改自己的密码、管理员账号管理（新建、启停、改角色、重置密码），登录接口带失败频控与计时旁路防护。管理接口细节见 [docs/api.md](docs/api.md)。
 
 ## MVP 已实现功能
 

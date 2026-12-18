@@ -363,6 +363,80 @@ describe('Refund flow (integration)', () => {
     ]);
   });
 
+  it('writes Chinese order status names in refund status log remarks', async () => {
+    const order = await createPieceOrder(3);
+    await payOrder(order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+
+    const partial = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '部分退款中文日志',
+    });
+    await refundService.approveRefund(partial.id);
+
+    const rejected = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '驳回中文日志',
+    });
+    const rejectSpy = vi.spyOn(wechatPayService, 'requestRefund').mockImplementationOnce(() => {
+      throw new Error('simulated async wechat refund');
+    });
+    try {
+      await expect(refundService.approveRefund(rejected.id)).rejects.toThrow(
+        'simulated async wechat refund',
+      );
+    } finally {
+      rejectSpy.mockRestore();
+    }
+    await refundService.rejectRefund(rejected.id, '审核不通过');
+
+    const failed = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '失败回调中文日志',
+    });
+    const spy = vi.spyOn(wechatPayService, 'requestRefund').mockImplementationOnce(() => {
+      throw new Error('simulated async wechat refund');
+    });
+    try {
+      await expect(refundService.approveRefund(failed.id)).rejects.toThrow(
+        'simulated async wechat refund',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const failedPayload = {
+      refundNo: failed.refundNo,
+      providerRefundNo: `mock-refund-${failed.refundNo}`,
+      amountCents: failed.amountCents,
+      status: 'FAILED' as const,
+    };
+    await expect(
+      refundService.handleWechatRefundCallback(
+        failedPayload,
+        wechatPayService.computeMockRefundSignature(failedPayload),
+      ),
+    ).resolves.toMatchObject({
+      status: RefundStatus.FAILED,
+      orderStatus: OrderStatus.PICKING,
+    });
+
+    const logs = await prisma.orderStatusLog.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    const remarks = logs.map((log) => log.remark ?? '');
+    expect(remarks).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('部分退款完成，订单恢复为 拣货中'),
+        expect.stringContaining('退款申请驳回，订单恢复为 拣货中'),
+        expect.stringContaining('退款失败，订单恢复为 拣货中'),
+      ]),
+    );
+    for (const remark of remarks) {
+      expect(remark).not.toMatch(/PICKING|DELIVERING|COMPLETED|REFUNDING|REFUNDED/);
+    }
+  });
+
   it('blocks admin fulfillment while a refund request is pending', async () => {
     const order = await createPieceOrder(2);
     await payOrder(order.id);

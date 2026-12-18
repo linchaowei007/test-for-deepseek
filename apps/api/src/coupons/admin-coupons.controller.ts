@@ -1,4 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { AdminRoles } from '../auth/admin-role.decorator';
+import { AdminRolesGuard } from '../auth/admin-roles.guard';
 import { AdminAuthGuard } from '../auth/admin-auth.guard';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import {
@@ -12,7 +14,8 @@ import {
 import { CouponService } from './coupon.service';
 
 @Controller('admin/coupons')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
+@AdminRoles('ADMIN')
 export class AdminCouponsController {
   constructor(private readonly couponService: CouponService) {}
 

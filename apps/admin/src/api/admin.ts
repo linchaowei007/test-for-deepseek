@@ -16,6 +16,15 @@ export interface AdminPrincipal {
   role: AdminRole;
 }
 
+export interface AdminAccount {
+  id: string;
+  username: string;
+  role: AdminRole;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AdminLoginResult {
   token: string;
   admin: AdminPrincipal;
@@ -232,6 +241,49 @@ export const adminApi = {
   },
   me(): Promise<AdminPrincipal> {
     return request<AdminPrincipal>('/admin/auth/me').then((res) => res.data);
+  },
+  changePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ updated: boolean }> {
+    return request<{ updated: boolean }>('/admin/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }).then((res) => res.data);
+  },
+  listAccounts(): Promise<AdminAccount[]> {
+    return request<AdminAccount[]>('/admin/accounts').then((res) => res.data);
+  },
+  createAccount(payload: {
+    username: string;
+    password: string;
+    role: AdminRole;
+  }): Promise<AdminAccount> {
+    return request<AdminAccount>('/admin/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  updateAccount(
+    accountId: string,
+    payload: { role?: AdminRole; isActive?: boolean },
+  ): Promise<AdminAccount> {
+    return request<AdminAccount>(`/admin/accounts/${encodeURIComponent(accountId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  resetAccountPassword(
+    accountId: string,
+    newPassword: string,
+  ): Promise<{ updated: boolean }> {
+    return request<{ updated: boolean }>(
+      `/admin/accounts/${encodeURIComponent(accountId)}/reset-password`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ newPassword }),
+      },
+    ).then((res) => res.data);
   },
   listStores(): Promise<Store[]> {
     return request<Store[]>('/admin/stores').then((res) => res.data);

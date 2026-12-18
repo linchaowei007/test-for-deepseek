@@ -5,7 +5,12 @@ import {
   RefundType,
 } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
-import { AppError, ErrorCode, type OrderStatus as SharedOrderStatus } from '@supermarket/shared';
+import {
+  AppError,
+  ErrorCode,
+  orderStatusLabel,
+  type OrderStatus as SharedOrderStatus,
+} from '@supermarket/shared';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
@@ -380,7 +385,7 @@ export class RefundService {
           tx,
           order,
           locked.fromStatus,
-          `退款申请驳回，订单恢复为 ${locked.fromStatus}`,
+          `退款申请驳回，订单恢复为 ${orderStatusLabel(locked.fromStatus)}`,
         );
       }
 
@@ -514,7 +519,7 @@ export class RefundService {
         tx,
         order,
         refund.fromStatus,
-        `退款失败，订单恢复为 ${refund.fromStatus}(${refund.refundNo})`,
+        `退款失败，订单恢复为 ${orderStatusLabel(refund.fromStatus)}(${refund.refundNo})`,
       );
     }
 
@@ -554,7 +559,7 @@ export class RefundService {
       tx,
       order,
       refund.fromStatus,
-      `部分退款完成，订单恢复为 ${refund.fromStatus}(${refund.refundNo})`,
+      `部分退款完成，订单恢复为 ${orderStatusLabel(refund.fromStatus)}(${refund.refundNo})`,
     );
   }
 

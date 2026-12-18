@@ -11,6 +11,7 @@ import {
 } from './auth';
 import {
   adminApi,
+  type AdminAccount,
   type AdminCoupon,
   type AdminCustomer,
   type AdminLoginResult,
@@ -19,6 +20,7 @@ import {
   type AdminPrincipal,
   type AdminProduct,
   type AdminRefund,
+  type AdminRole,
   type AdminSku,
   type OrderItem,
   type OrderTransitionTarget,
@@ -37,6 +39,7 @@ interface SkuRow {
 const currentAdmin = ref<AdminPrincipal | null>(null);
 const bootstrapping = ref(true);
 const activeTab = ref('products');
+const isAdmin = computed(() => currentAdmin.value?.role === 'ADMIN');
 const stores = ref<Store[]>([]);
 const selectedStoreId = ref('');
 const products = ref<AdminProduct[]>([]);
@@ -44,10 +47,12 @@ const orders = ref<AdminOrder[]>([]);
 const coupons = ref<AdminCoupon[]>([]);
 const customers = ref<AdminCustomer[]>([]);
 const refunds = ref<AdminRefund[]>([]);
+const accounts = ref<AdminAccount[]>([]);
 const loadingProducts = ref(false);
 const loadingOrders = ref(false);
 const loadingCoupons = ref(false);
 const loadingRefunds = ref(false);
+const loadingAccounts = ref(false);
 
 const skuRows = computed<SkuRow[]>(() =>
   products.value.flatMap((product) =>
@@ -123,6 +128,10 @@ async function loadCoupons(): Promise<void> {
 }
 
 async function loadRefunds(): Promise<void> {
+  if (!isAdmin.value) {
+    refunds.value = [];
+    return;
+  }
   loadingRefunds.value = true;
   try {
     refunds.value = await adminApi.listRefunds();
@@ -130,6 +139,21 @@ async function loadRefunds(): Promise<void> {
     showError(error, '加载退款单失败');
   } finally {
     loadingRefunds.value = false;
+  }
+}
+
+async function loadAccounts(): Promise<void> {
+  if (!isAdmin.value) {
+    accounts.value = [];
+    return;
+  }
+  loadingAccounts.value = true;
+  try {
+    accounts.value = await adminApi.listAccounts();
+  } catch (error) {
+    showError(error, '加载管理员账号失败');
+  } finally {
+    loadingAccounts.value = false;
   }
 }
 
@@ -583,7 +607,7 @@ async function submitActualWeight(item: OrderItem): Promise<void> {
       ElMessage.success('称重一致，无需退补差价');
     }
     await loadOrderDetail(orderDetail.value.id);
-    await Promise.all([loadOrders(), loadRefunds()]);
+    await Promise.all(isAdmin.value ? [loadOrders(), loadRefunds()] : [loadOrders()]);
   } catch (error) {
     showError(error, '录入实际重量失败');
   } finally {
@@ -609,7 +633,7 @@ async function collectSupplement(charge: SupplementCharge): Promise<void> {
 }
 
 async function refreshAfterRefundChange(orderId?: string): Promise<void> {
-  await Promise.all([loadOrders(), loadRefunds()]);
+  await Promise.all(isAdmin.value ? [loadOrders(), loadRefunds()] : [loadOrders()]);
   if (detailVisible.value && orderDetail.value && (!orderId || orderDetail.value.id === orderId)) {
     await loadOrderDetail(orderDetail.value.id);
   }
@@ -739,7 +763,11 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
 
 async function loadDashboard(): Promise<void> {
   await loadStores();
-  await Promise.all([loadOrders(), loadCoupons(), loadRefunds()]);
+  const tasks: Promise<void>[] = [loadOrders()];
+  if (isAdmin.value) {
+    tasks.push(loadCoupons(), loadRefunds(), loadAccounts());
+  }
+  await Promise.all(tasks);
 }
 
 function resetDashboard(): void {
@@ -751,6 +779,7 @@ function resetDashboard(): void {
   coupons.value = [];
   customers.value = [];
   refunds.value = [];
+  accounts.value = [];
   detailVisible.value = false;
   orderDetail.value = null;
   createDialogVisible.value = false;
@@ -759,6 +788,9 @@ function resetDashboard(): void {
   createCouponDialogVisible.value = false;
   issueDialogVisible.value = false;
   createRefundDialogVisible.value = false;
+  changePasswordDialogVisible.value = false;
+  createAccountDialogVisible.value = false;
+  resetPasswordDialogVisible.value = false;
 }
 
 function handleUnauthorized(): void {
@@ -814,6 +846,184 @@ async function logout(): Promise<void> {
   bootstrapping.value = false;
 }
 
+const changePasswordDialogVisible = ref(false);
+const changingPassword = ref(false);
+const changePasswordForm = reactive({
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: '',
+});
+
+function openChangePasswordDialog(): void {
+  changePasswordForm.currentPassword = '';
+  changePasswordForm.newPassword = '';
+  changePasswordForm.confirmPassword = '';
+  changePasswordDialogVisible.value = true;
+}
+
+async function submitChangePassword(): Promise<void> {
+  if (!changePasswordForm.currentPassword) {
+    ElMessage.warning('请输入当前密码');
+    return;
+  }
+  if (changePasswordForm.newPassword.length < 8) {
+    ElMessage.warning('新密码至少 8 位');
+    return;
+  }
+  if (!changePasswordForm.confirmPassword) {
+    ElMessage.warning('请再次输入新密码');
+    return;
+  }
+  if (changePasswordForm.newPassword !== changePasswordForm.confirmPassword) {
+    ElMessage.warning('两次输入的新密码不一致');
+    return;
+  }
+  if (changePasswordForm.newPassword === changePasswordForm.currentPassword) {
+    ElMessage.warning('新密码不能与当前密码相同');
+    return;
+  }
+  changingPassword.value = true;
+  try {
+    await adminApi.changePassword(
+      changePasswordForm.currentPassword,
+      changePasswordForm.newPassword,
+    );
+    ElMessage.success('密码已修改');
+    changePasswordDialogVisible.value = false;
+  } catch (error) {
+    showError(error, '修改密码失败');
+  } finally {
+    changingPassword.value = false;
+  }
+}
+
+const createAccountDialogVisible = ref(false);
+const creatingAccount = ref(false);
+const createAccountForm = reactive({
+  username: '',
+  password: '',
+  role: 'STAFF' as AdminRole,
+});
+
+function openCreateAccountDialog(): void {
+  createAccountForm.username = '';
+  createAccountForm.password = '';
+  createAccountForm.role = 'STAFF';
+  createAccountDialogVisible.value = true;
+}
+
+async function submitCreateAccount(): Promise<void> {
+  if (!createAccountForm.username.trim()) {
+    ElMessage.warning('请填写用户名');
+    return;
+  }
+  if (createAccountForm.password.length < 8) {
+    ElMessage.warning('初始密码至少 8 位');
+    return;
+  }
+  creatingAccount.value = true;
+  try {
+    await adminApi.createAccount({
+      username: createAccountForm.username.trim(),
+      password: createAccountForm.password,
+      role: createAccountForm.role,
+    });
+    ElMessage.success('管理员账号已创建');
+    createAccountDialogVisible.value = false;
+    await loadAccounts();
+  } catch (error) {
+    showError(error, '创建管理员账号失败');
+  } finally {
+    creatingAccount.value = false;
+  }
+}
+
+async function changeAccountRole(account: AdminAccount, role: AdminRole): Promise<void> {
+  if (account.role === role) {
+    return;
+  }
+  const label = role === 'ADMIN' ? '管理员' : '员工';
+  try {
+    await ElMessageBox.confirm(
+      `确认将账号「${account.username}」设为${label}吗？`,
+      '修改角色',
+      { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  try {
+    await adminApi.updateAccount(account.id, { role });
+    ElMessage.success('账号角色已更新');
+    await loadAccounts();
+  } catch (error) {
+    showError(error, '更新账号角色失败');
+  }
+}
+
+async function toggleAccountActive(account: AdminAccount): Promise<void> {
+  const nextActive = !account.isActive;
+  if (!nextActive) {
+    try {
+      await ElMessageBox.confirm(`确认停用账号「${account.username}」吗？`, '停用账号', {
+        type: 'warning',
+        confirmButtonText: '确认停用',
+        cancelButtonText: '取消',
+      });
+    } catch {
+      return;
+    }
+  }
+  try {
+    await adminApi.updateAccount(account.id, { isActive: nextActive });
+    ElMessage.success(nextActive ? '账号已启用' : '账号已停用');
+    await loadAccounts();
+  } catch (error) {
+    showError(error, '更新账号状态失败');
+  }
+}
+
+const resetPasswordDialogVisible = ref(false);
+const resettingPassword = ref(false);
+const resetPasswordForm = reactive({
+  accountId: '',
+  username: '',
+  newPassword: '',
+  confirmPassword: '',
+});
+
+function openResetPasswordDialog(account: AdminAccount): void {
+  resetPasswordForm.accountId = account.id;
+  resetPasswordForm.username = account.username;
+  resetPasswordForm.newPassword = '';
+  resetPasswordForm.confirmPassword = '';
+  resetPasswordDialogVisible.value = true;
+}
+
+async function submitResetPassword(): Promise<void> {
+  if (resetPasswordForm.newPassword.length < 8) {
+    ElMessage.warning('新密码至少 8 位');
+    return;
+  }
+  if (resetPasswordForm.newPassword !== resetPasswordForm.confirmPassword) {
+    ElMessage.warning('两次输入的新密码不一致');
+    return;
+  }
+  resettingPassword.value = true;
+  try {
+    await adminApi.resetAccountPassword(
+      resetPasswordForm.accountId,
+      resetPasswordForm.newPassword,
+    );
+    ElMessage.success('密码已重置');
+    resetPasswordDialogVisible.value = false;
+  } catch (error) {
+    showError(error, '重置密码失败');
+  } finally {
+    resettingPassword.value = false;
+  }
+}
+
 onMounted(() => {
   window.addEventListener(ADMIN_UNAUTHORIZED_EVENT, handleUnauthorized);
   void bootstrap();
@@ -852,6 +1062,7 @@ onBeforeUnmount(() => {
           <el-tag size="small" :type="currentAdmin?.role === 'ADMIN' ? 'danger' : 'info'">
             {{ currentAdmin?.role === 'ADMIN' ? '管理员' : '员工' }}
           </el-tag>
+          <el-button link type="primary" @click="openChangePasswordDialog">修改密码</el-button>
           <el-button link type="primary" @click="logout">退出登录</el-button>
         </div>
       </div>
@@ -862,7 +1073,7 @@ onBeforeUnmount(() => {
         <el-tabs v-model="activeTab">
           <el-tab-pane label="商品与库存" name="products">
             <div class="toolbar">
-              <el-button type="primary" @click="openCreateDialog">新增商品</el-button>
+              <el-button v-if="isAdmin" type="primary" @click="openCreateDialog">新增商品</el-button>
               <el-button :loading="loadingProducts" @click="loadProducts">刷新</el-button>
             </div>
             <el-table
@@ -900,7 +1111,7 @@ onBeforeUnmount(() => {
               </el-table-column>
               <el-table-column prop="sku.stock" label="可售库存" width="110" />
               <el-table-column prop="sku.reserved" label="已预占" width="100" />
-              <el-table-column label="操作" width="180">
+              <el-table-column v-if="isAdmin" label="操作" width="180">
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openEditDialog(row)">编辑</el-button>
                   <el-button link type="primary" @click="openStockDialog(row)">改库存</el-button>
@@ -975,7 +1186,7 @@ onBeforeUnmount(() => {
             </el-table>
           </el-tab-pane>
 
-          <el-tab-pane label="优惠券" name="coupons">
+          <el-tab-pane v-if="isAdmin" label="优惠券" name="coupons">
             <div class="toolbar">
               <el-button type="primary" @click="openCreateCouponDialog">新建优惠券</el-button>
               <el-button :loading="loadingCoupons" @click="loadCoupons">刷新</el-button>
@@ -1032,7 +1243,7 @@ onBeforeUnmount(() => {
             </el-table>
           </el-tab-pane>
 
-          <el-tab-pane label="售后退款" name="refunds">
+          <el-tab-pane v-if="isAdmin" label="售后退款" name="refunds">
             <div class="toolbar">
               <el-button type="primary" @click="openCreateRefundDialog">发起退款</el-button>
               <el-button :loading="loadingRefunds" @click="loadRefunds">刷新退款单</el-button>
@@ -1096,6 +1307,71 @@ onBeforeUnmount(() => {
                     @click="openOrderDetail({ id: row.orderId } as AdminOrder)"
                   >
                     查看订单
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane v-if="isAdmin" label="账号管理" name="accounts">
+            <div class="toolbar">
+              <el-button type="primary" @click="openCreateAccountDialog">新建账号</el-button>
+              <el-button :loading="loadingAccounts" @click="loadAccounts">刷新</el-button>
+            </div>
+            <el-table
+              v-loading="loadingAccounts"
+              :data="accounts"
+              row-key="id"
+              empty-text="暂无管理员账号"
+            >
+              <el-table-column prop="username" label="用户名" min-width="160" />
+              <el-table-column label="角色" width="120">
+                <template #default="{ row }">
+                  <el-tag :type="row.role === 'ADMIN' ? 'danger' : 'info'">
+                    {{ row.role === 'ADMIN' ? '管理员' : '员工' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="row.isActive ? 'success' : 'info'">
+                    {{ row.isActive ? '启用' : '已停用' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="创建时间" width="190">
+                <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="330" fixed="right">
+                <template #default="{ row }">
+                  <el-button
+                    v-if="row.role === 'STAFF'"
+                    link
+                    type="primary"
+                    :disabled="row.id === currentAdmin?.id"
+                    @click="changeAccountRole(row, 'ADMIN')"
+                  >
+                    设为管理员
+                  </el-button>
+                  <el-button
+                    v-else
+                    link
+                    type="warning"
+                    :disabled="row.id === currentAdmin?.id"
+                    @click="changeAccountRole(row, 'STAFF')"
+                  >
+                    设为员工
+                  </el-button>
+                  <el-button link type="primary" @click="openResetPasswordDialog(row)">
+                    重置密码
+                  </el-button>
+                  <el-button
+                    link
+                    :type="row.isActive ? 'danger' : 'primary'"
+                    :disabled="row.id === currentAdmin?.id && row.isActive"
+                    @click="toggleAccountActive(row)"
+                  >
+                    {{ row.isActive ? '停用' : '启用' }}
                   </el-button>
                 </template>
               </el-table-column>
@@ -1301,6 +1577,113 @@ onBeforeUnmount(() => {
         <el-button @click="createRefundDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="creatingRefund" @click="submitCreateRefund">
           确认退款
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="changePasswordDialogVisible" title="修改密码" width="440px">
+      <el-form label-width="110px">
+        <el-form-item label="当前密码" required>
+          <el-input
+            v-model="changePasswordForm.currentPassword"
+            type="password"
+            show-password
+            maxlength="200"
+            autocomplete="current-password"
+          />
+        </el-form-item>
+        <el-form-item label="新密码" required>
+          <el-input
+            v-model="changePasswordForm.newPassword"
+            type="password"
+            show-password
+            maxlength="200"
+            autocomplete="new-password"
+            placeholder="至少 8 位"
+          />
+        </el-form-item>
+        <el-form-item label="确认新密码" required>
+          <el-input
+            v-model="changePasswordForm.confirmPassword"
+            type="password"
+            show-password
+            maxlength="200"
+            autocomplete="new-password"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="changePasswordDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="changingPassword" @click="submitChangePassword">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="createAccountDialogVisible" title="新建管理员账号" width="460px">
+      <el-form label-width="100px">
+        <el-form-item label="用户名" required>
+          <el-input
+            v-model="createAccountForm.username"
+            maxlength="50"
+            autocomplete="off"
+            placeholder="请输入登录用户名"
+          />
+        </el-form-item>
+        <el-form-item label="初始密码" required>
+          <el-input
+            v-model="createAccountForm.password"
+            type="password"
+            show-password
+            maxlength="200"
+            autocomplete="new-password"
+            placeholder="至少 8 位"
+          />
+        </el-form-item>
+        <el-form-item label="角色" required>
+          <el-select v-model="createAccountForm.role" style="width: 100%">
+            <el-option label="员工（仅订单履约与查看）" value="STAFF" />
+            <el-option label="管理员（全部权限）" value="ADMIN" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createAccountDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creatingAccount" @click="submitCreateAccount">
+          创建
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="resetPasswordDialogVisible" title="重置密码" width="440px">
+      <el-form label-width="110px">
+        <el-form-item label="账号">
+          <span>{{ resetPasswordForm.username }}</span>
+        </el-form-item>
+        <el-form-item label="新密码" required>
+          <el-input
+            v-model="resetPasswordForm.newPassword"
+            type="password"
+            show-password
+            maxlength="200"
+            autocomplete="new-password"
+            placeholder="至少 8 位"
+          />
+        </el-form-item>
+        <el-form-item label="确认新密码" required>
+          <el-input
+            v-model="resetPasswordForm.confirmPassword"
+            type="password"
+            show-password
+            maxlength="200"
+            autocomplete="new-password"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="resetPasswordDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="resettingPassword" @click="submitResetPassword">
+          保存
         </el-button>
       </template>
     </el-dialog>

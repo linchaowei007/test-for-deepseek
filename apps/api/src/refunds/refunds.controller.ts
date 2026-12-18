@@ -1,5 +1,7 @@
 import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { RefundStatus } from '@prisma/client';
+import { AdminRoles } from '../auth/admin-role.decorator';
+import { AdminRolesGuard } from '../auth/admin-roles.guard';
 import { AdminAuthGuard } from '../auth/admin-auth.guard';
 import { CustomerAuthGuard } from '../auth/customer-auth.guard';
 import { CurrentCustomer } from '../auth/current-customer.decorator';
@@ -58,7 +60,8 @@ export class RefundsController {
 }
 
 @Controller('admin/refunds')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
+@AdminRoles('ADMIN')
 export class AdminRefundsController {
   constructor(private readonly refundService: RefundService) {}
 
@@ -93,7 +96,8 @@ export class AdminRefundsController {
 }
 
 @Controller('admin/orders')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
+@AdminRoles('ADMIN', 'STAFF')
 export class AdminWeighingController {
   constructor(private readonly weighingService: WeighingService) {}
 
@@ -108,7 +112,8 @@ export class AdminWeighingController {
 }
 
 @Controller('admin/supplements')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
+@AdminRoles('ADMIN', 'STAFF')
 export class AdminSupplementsController {
   constructor(private readonly weighingService: WeighingService) {}
 

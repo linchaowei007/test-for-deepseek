@@ -1,6 +1,8 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { PricingMode, SkuStatus } from '@prisma/client';
 import { z } from 'zod';
+import { AdminRoles } from '../auth/admin-role.decorator';
+import { AdminRolesGuard } from '../auth/admin-roles.guard';
 import { AdminAuthGuard } from '../auth/admin-auth.guard';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { CatalogService } from './catalog.service';
@@ -49,11 +51,12 @@ const updateSkuSchema = z
 type UpdateSkuDto = z.infer<typeof updateSkuSchema>;
 
 @Controller('admin')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
 export class AdminCatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
   @Get('products')
+  @AdminRoles('ADMIN', 'STAFF')
   listProducts(
     @Query(new ZodValidationPipe(listProductsQuerySchema)) query: ListProductsQuery,
   ): ReturnType<CatalogService['listAdminProducts']> {
@@ -61,6 +64,7 @@ export class AdminCatalogController {
   }
 
   @Post('products')
+  @AdminRoles('ADMIN')
   createProduct(
     @Body(new ZodValidationPipe(createProductSchema)) body: CreateProductDto,
   ): ReturnType<CatalogService['createProduct']> {
@@ -68,6 +72,7 @@ export class AdminCatalogController {
   }
 
   @Patch('skus/:skuId')
+  @AdminRoles('ADMIN')
   updateSku(
     @Param('skuId') skuId: string,
     @Body(new ZodValidationPipe(updateSkuSchema)) body: UpdateSkuDto,

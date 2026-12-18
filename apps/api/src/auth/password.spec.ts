@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hashPassword, verifyPassword } from './password';
+import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from './password';
 
 describe('password hashing', () => {
   it('hashes a password with scrypt and a random salt', () => {
@@ -20,5 +20,11 @@ describe('password hashing', () => {
     expect(verifyPassword('CorrectHorse123!', 'plain-text')).toBe(false);
     expect(verifyPassword('CorrectHorse123!', 'scrypt$salt$')).toBe(false);
     expect(verifyPassword('CorrectHorse123!', 'bcrypt$salt$hash')).toBe(false);
+  });
+
+  it('provides a fixed scrypt dummy hash that always fails verification', () => {
+    expect(DUMMY_PASSWORD_HASH.startsWith('scrypt$')).toBe(true);
+    expect(verifyPassword('anything', DUMMY_PASSWORD_HASH)).toBe(false);
+    expect(verifyPassword('', DUMMY_PASSWORD_HASH)).toBe(false);
   });
 });

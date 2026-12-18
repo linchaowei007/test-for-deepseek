@@ -406,13 +406,34 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 }
 ```
 
-用户名不存在、密码错误、账号被禁用或已软删除统一返回 `401 UNAUTHORIZED`，消息均为「用户名或密码错误」，避免枚举账号。角色取值为 `ADMIN` / `STAFF`。初始管理员由 `pnpm --filter api db:seed` 根据环境变量 `ADMIN_SEED_USERNAME`、`ADMIN_SEED_PASSWORD` 幂等创建（开发环境默认 `admin` / `dev-admin-password`，生产环境必须显式配置且首次登录后修改密码）。
+用户名不存在、密码错误、账号被禁用或已软删除统一返回 `401 UNAUTHORIZED`，消息均为「用户名或密码错误」，避免枚举账号；用户名不存在时也会执行一次固定的 scrypt 假哈希校验，避免通过响应耗时枚举账号。连续登录失败 5 次（按用户名 + 来源 IP 计数，15 分钟窗口）后返回 `429 TOO_MANY_REQUESTS`，消息为「登录失败次数过多，请稍后再试」，成功登录会清空失败计数。角色取值为 `ADMIN` / `STAFF`。初始管理员由 `pnpm --filter api db:seed` 根据环境变量 `ADMIN_SEED_USERNAME`、`ADMIN_SEED_PASSWORD` 幂等创建（开发环境默认 `admin` / `dev-admin-password`，生产环境必须显式配置且首次登录后修改密码）。
 
 ### GET /api/v1/admin/auth/me
 
 需要管理员登录态，返回当前管理员 `{ "id": "cuid", "username": "admin", "role": "ADMIN" }`。
 
-以下接口均需要管理员登录态 `Authorization: Bearer <admin-token>`（`POST /api/v1/admin/auth/login` 除外）。
+### POST /api/v1/admin/auth/change-password
+
+需要管理员登录态（`ADMIN` / `STAFF` 均可修改自己的密码）。请求体：
+
+```json
+{ "currentPassword": "dev-admin-password", "newPassword": "NewPassword123!" }
+```
+
+新密码至少 8 位且不能与当前密码相同；当前密码错误返回 `400 VALIDATION_ERROR`。成功返回 `{ "updated": true }`。
+
+### 管理员账号管理（仅 ADMIN）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/accounts` | 管理员账号列表（不返回密码哈希，已软删除账号不展示） |
+| POST | `/api/v1/admin/accounts` | 创建管理员账号：`{ username, password, role? }`，`password` 至少 8 位，`role` 默认 `STAFF`；用户名重复返回 `409 CONFLICT` |
+| PATCH | `/api/v1/admin/accounts/:accountId` | 修改角色或启停状态：`{ role?, isActive? }`；不能停用自己或修改自己的角色 |
+| POST | `/api/v1/admin/accounts/:accountId/reset-password` | 重置指定账号密码：`{ newPassword }`，至少 8 位 |
+
+角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
+
+以下接口均需要管理员登录态 `Authorization: Bearer <admin-token>`（`POST /api/v1/admin/auth/login` 除外），角色限制见上。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -439,4 +460,4 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 
 履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`（管理端专用固定流转表，`REFUNDING` 等非履约状态一律拒绝），复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`；订单存在 `PENDING` 退款单时返回 `409 CONFLICT`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
 
-订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。
+订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。部分退款、驳回退款、退款失败回调恢复订单状态时，订单进度日志备注使用中文状态名（如「拣货中」「已支付」），不展示英文状态枚举。

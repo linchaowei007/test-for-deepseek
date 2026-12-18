@@ -1,5 +1,7 @@
 import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
+import { AdminRoles } from '../auth/admin-role.decorator';
+import { AdminRolesGuard } from '../auth/admin-roles.guard';
 import { AdminAuthGuard } from '../auth/admin-auth.guard';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { StoresService } from './stores.service';
@@ -16,16 +18,18 @@ const updateStoreSchema = z
 type UpdateStoreDto = z.infer<typeof updateStoreSchema>;
 
 @Controller('admin/stores')
-@UseGuards(AdminAuthGuard)
+@UseGuards(AdminAuthGuard, AdminRolesGuard)
 export class AdminStoresController {
   constructor(private readonly storesService: StoresService) {}
 
   @Get()
+  @AdminRoles('ADMIN', 'STAFF')
   listStores(): ReturnType<StoresService['listStores']> {
     return this.storesService.listStores();
   }
 
   @Patch(':storeId')
+  @AdminRoles('ADMIN')
   updateStore(
     @Param('storeId') storeId: string,
     @Body(new ZodValidationPipe(updateStoreSchema)) body: UpdateStoreDto,
