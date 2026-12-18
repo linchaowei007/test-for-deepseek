@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { LocalStorageDriver } from '../integrations/storage/local-storage.driver';
+import { StorageService } from '../integrations/storage/storage.service';
 import { TencentMapService } from '../integrations/tencent-map/tencent-map.service';
 import { createOrderSchema } from '../orders/order.schema';
 import { OrdersService } from '../orders/orders.service';
@@ -22,7 +24,11 @@ const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
-const pricingService = new PricingService(prismaService, couponService);
+const pricingService = new PricingService(
+  prismaService,
+  couponService,
+  new StorageService(new LocalStorageDriver()),
+);
 const ordersService = new OrdersService(
   prismaService,
   pricingService,

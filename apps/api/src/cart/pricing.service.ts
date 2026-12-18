@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { CouponPreview, CouponService } from '../coupons/coupon.service';
+import { StorageService } from '../integrations/storage/storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildQuoteLines, normalizeItems, type QuoteItemInput, type QuoteResult } from './pricing';
 
@@ -18,6 +19,7 @@ export class PricingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly couponService: CouponService,
+    private readonly storageService: StorageService,
   ) {}
 
   async quote(
@@ -47,7 +49,16 @@ export class PricingService {
         name: true,
         priceCents: true,
         pricingMode: true,
-        product: { select: { name: true } },
+        product: {
+          select: {
+            name: true,
+            images: {
+              orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+              take: 1,
+              select: { objectKey: true },
+            },
+          },
+        },
       },
     });
 
@@ -57,6 +68,9 @@ export class PricingService {
       priceCents: sku.priceCents,
       pricingMode: sku.pricingMode,
       productName: sku.product.name,
+      productImageUrl: sku.product.images[0]
+        ? this.storageService.getPublicUrl(sku.product.images[0].objectKey)
+        : null,
     }));
 
     return buildQuoteLines(pricedSkus, normalizedItems);

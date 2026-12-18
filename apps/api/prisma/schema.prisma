@@ -98,9 +98,24 @@ model Product {
   updatedAt   DateTime      @updatedAt @map("updated_at")
   deletedAt   DateTime?     @map("deleted_at")
 
-  skus Sku[]
+  skus   Sku[]
+  images ProductImage[]
 
   @@map("products")
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String   @map("product_id")
+  objectKey String   @map("object_key")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([productId, objectKey])
+  @@index([productId, sortOrder])
+  @@map("product_images")
 }
 
 model Sku {
@@ -236,6 +251,7 @@ model OrderItem {
   skuId                String      @map("sku_id")
   productName          String      @map("product_name")
   skuName              String      @map("sku_name")
+  productImageUrl      String?     @map("product_image_url")
   unitPriceCents       Int         @map("unit_price_cents")
   quantity             Int
   subtotalCents        Int         @map("subtotal_cents")

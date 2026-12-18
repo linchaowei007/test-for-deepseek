@@ -96,6 +96,14 @@
       "id": "cuid",
       "name": "农夫山泉 550ml",
       "description": "天然饮用水",
+      "images": [
+        {
+          "id": "img-cuid",
+          "objectKey": "products/xxxx.png",
+          "url": "/api/v1/uploads/products/xxxx.png",
+          "sortOrder": 0
+        }
+      ],
       "skus": [
         {
           "id": "cuid",
@@ -148,6 +156,7 @@
       "skuId": "cuid",
       "productName": "农夫山泉 550ml",
       "skuName": "550ml/瓶",
+      "productImageUrl": "/api/v1/uploads/products/xxxx.png",
       "unitPriceCents": 200,
       "pricingMode": "PIECE",
       "estimatedWeightGrams": null,
@@ -238,7 +247,7 @@
 
 金额与快照字段：`totalCents` 为商品合计，`discountCents` 为实际优惠金额（不超过商品合计），应付金额为 `totalCents - discountCents`；使用优惠券时订单保存 `customerCouponId`、`couponTitle`、`couponThresholdCents`、`couponDiscountCents` 快照。优惠券规则错误码包括 `COUPON_NOT_FOUND`、`COUPON_NOT_OWNED`、`COUPON_UNAVAILABLE`、`COUPON_EXPIRED`、`COUPON_THRESHOLD_NOT_MET`；并发重复占用同一张券时仅一个订单成功，另一个事务回滚。
 
-响应 `data` 为订单详情（包含 `items`、`statusLogs`、`payments`、`refundOrders`、`supplements` 以及 `payExpireAt` 支付截止时间）。`items` 保存 `pricingMode`、`estimatedWeightGrams` 以及拣货后的 `actualWeightGrams`、`actualSubtotalCents` 快照。
+响应 `data` 为订单详情（包含 `items`、`statusLogs`、`payments`、`refundOrders`、`supplements` 以及 `payExpireAt` 支付截止时间）。`items` 保存 `pricingMode`、`estimatedWeightGrams`、`productImageUrl`（下单时商品主图快照，后续商品换图或删除图片不影响历史订单展示）以及拣货后的 `actualWeightGrams`、`actualSubtotalCents` 快照。
 
 ### GET /api/v1/orders
 
@@ -431,7 +440,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | PATCH | `/api/v1/admin/accounts/:accountId` | 修改角色或启停状态：`{ role?, isActive? }`；不能停用自己或修改自己的角色 |
 | POST | `/api/v1/admin/accounts/:accountId/reset-password` | 重置指定账号密码：`{ newPassword }`，至少 8 位 |
 
-角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
+角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、商品图片上传、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
 
 以下接口均需要管理员登录态 `Authorization: Bearer <admin-token>`（`POST /api/v1/admin/auth/login` 除外），角色限制见上。
 
@@ -439,8 +448,10 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | --- | --- | --- |
 | GET | `/api/v1/admin/stores` | 门店列表 |
 | PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` |
-| GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `pricingMode`、可售库存 `stock`、已预占 `reserved`） |
-| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`skus[{name, priceCents, pricingMode?, stock}]`） |
+| GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `images` 图片列表、`pricingMode`、可售库存 `stock`、已预占 `reserved`） |
+| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`imageObjectKeys?`、`skus[{name, priceCents, pricingMode?, stock}]`），`imageObjectKeys` 按数组顺序作为图片排序，第一张为封面 |
+| PATCH | `/api/v1/admin/products/:productId` | 修改商品名称、描述、上下架状态或图片列表（`name?`、`description?`、`status?`、`imageObjectKeys?`）；`imageObjectKeys` 传空数组表示清空图片，传新顺序表示重排 |
+| POST | `/api/v1/admin/uploads/images` | 上传商品图片（仅 `ADMIN`）：请求体 `{ "data": "<base64 或 data URL>" }`，按文件头校验 JPEG/PNG/WebP 且不超过 2MB，返回 `{ objectKey, url, contentType, size }` |
 | PATCH | `/api/v1/admin/skus/:skuId` | 修改 SKU 名称、价格（分）、计价方式（`PIECE` / `WEIGHT`）或状态（`ON_SALE` / `OFF_SALE`） |
 | PUT | `/api/v1/admin/inventories` | 调整可售库存（`storeId`、`skuId`、`stock`），不可低于已预占库存 |
 | GET | `/api/v1/admin/orders?status=PAID` | 订单列表（`status` 可选） |
@@ -457,6 +468,13 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | PATCH | `/api/v1/admin/coupons/:couponId` | 启用/停用优惠券：`{ "status": "ACTIVE" \| "INACTIVE" }` |
 | POST | `/api/v1/admin/coupons/:couponId/issue` | 向指定顾客发放优惠券：`{ "customerId": "cuid" }`，遵循每人每券限领一张与库存约束 |
 | GET | `/api/v1/admin/customers` | 顾客列表（管理端发券选择顾客使用） |
+
+## 商品图片与对象存储
+
+- 存储驱动由 `STORAGE_DRIVER` 选择，默认 `local`：文件保存在 `apps/api/var/uploads`（已加入 `.gitignore`），通过 `GET /api/v1/uploads/:folder/:filename` 只读访问，接口仅允许真实存在于上传目录内的图片对象并防路径穿越；设置 `STORAGE_DRIVER=cos` 及 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_BUCKET`、`COS_REGION`（可选 `COS_PUBLIC_BASE_URL`）后切换到腾讯云 COS。
+- 图片元数据保存在 `product_images`（`product_id`、`object_key`、`sort_order`）；商品列表/门店商品列表按 `sortOrder` 升序返回 `images`，`url` 为本地相对路径或 COS 完整 URL。
+- 管理端上传使用 base64 JSON（`POST /api/v1/admin/uploads/images`），服务端按文件头识别 JPEG/PNG/WebP，拒绝其他类型和超过 2MB 的文件；不引入 multipart 依赖。`imageObjectKeys` 最多 9 张、不可重复，且必须指向已上传存在的对象。
+- 下单时 `OrderItem.productImageUrl` 保存商品主图快照。商品移除或更换图片时，若对象仍被任一历史订单引用则保留对象文件，历史订单图片继续可访问；未被引用的对象文件会被清理。
 
 履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`（管理端专用固定流转表，`REFUNDING` 等非履约状态一律拒绝），复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`；订单存在 `PENDING` 退款单时返回 `409 CONFLICT`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
 

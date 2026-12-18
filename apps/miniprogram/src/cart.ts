@@ -5,6 +5,7 @@ export interface CartItem {
   skuId: string;
   productName: string;
   skuName: string;
+  productImageUrl?: string;
   unitPriceCents: number;
   quantity: number;
   pricingMode?: PricingMode;
@@ -28,6 +29,7 @@ function isCartItem(value: unknown): value is CartItem {
     (item.pricingMode === undefined ||
       item.pricingMode === 'PIECE' ||
       item.pricingMode === 'WEIGHT') &&
+    (item.productImageUrl === undefined || typeof item.productImageUrl === 'string') &&
     (item.estimatedWeightGrams === undefined ||
       (typeof item.estimatedWeightGrams === 'number' && item.estimatedWeightGrams > 0))
   );
@@ -54,6 +56,7 @@ export function addToCart(item: Omit<CartItem, 'quantity'>, quantity: number): C
     existing.quantity = isWeight ? 1 : Math.min(999, existing.quantity + quantity);
     existing.productName = item.productName;
     existing.skuName = item.skuName;
+    existing.productImageUrl = item.productImageUrl;
     existing.unitPriceCents = item.unitPriceCents;
     existing.pricingMode = item.pricingMode;
     existing.estimatedWeightGrams = isWeight ? item.estimatedWeightGrams : undefined;

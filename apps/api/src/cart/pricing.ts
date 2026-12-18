@@ -17,12 +17,14 @@ export interface PricedSku {
   priceCents: number;
   pricingMode: PricingMode;
   productName: string;
+  productImageUrl?: string | null;
 }
 
 export interface QuoteLine {
   skuId: string;
   productName: string;
   skuName: string;
+  productImageUrl: string | null;
   unitPriceCents: number;
   pricingMode: PricingMode;
   estimatedWeightGrams: number | null;
@@ -76,6 +78,7 @@ export function buildQuoteLines(skus: PricedSku[], items: QuoteItemInput[]): Quo
       skuId: sku.id,
       productName: sku.productName,
       skuName: sku.name,
+      productImageUrl: sku.productImageUrl ?? null,
       unitPriceCents: sku.priceCents,
       pricingMode: sku.pricingMode,
       quantity: item.quantity,

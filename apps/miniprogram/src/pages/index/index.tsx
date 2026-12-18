@@ -1,8 +1,8 @@
-import { Text, View } from '@tarojs/components';
+import { Image, Text, View } from '@tarojs/components';
 import Taro, { useDidShow, useLoad } from '@tarojs/taro';
 import { useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
-import { getErrorMessage } from '../../api/http';
+import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { getStorefront, listStores } from '../../api/shop';
 import type { StorefrontProduct, StorefrontResponse, StorefrontSku } from '../../api/types';
 import { addToCart, getCartCount } from '../../cart';
@@ -61,6 +61,7 @@ export default function Index() {
         skuId: sku.id,
         productName: product.name,
         skuName: sku.name,
+        productImageUrl: product.images?.[0]?.url,
         unitPriceCents: sku.priceCents,
         pricingMode: sku.pricingMode,
       },
@@ -130,7 +131,15 @@ export default function Index() {
                 onClick={() => openProduct(product.id)}
               >
                 <View className='product-card__head'>
-                  <View>
+                  {product.images?.[0] ? (
+                    <Image
+                      className='product-card__cover'
+                      src={resolveAssetUrl(product.images[0].url)}
+                      mode='aspectFill'
+                      lazyLoad
+                    />
+                  ) : null}
+                  <View className='product-card__body'>
                     <View className='product-card__name'>{product.name}</View>
                     {product.description ? (
                       <View className='product-card__desc'>{product.description}</View>

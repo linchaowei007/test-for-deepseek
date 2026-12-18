@@ -4,6 +4,18 @@ import type { ApiResponse } from '@supermarket/shared';
 const API_BASE_URL =
   typeof __API_BASE_URL__ !== 'undefined' ? __API_BASE_URL__ : 'http://localhost:3001/api/v1';
 
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/v1\/?$/, '');
+
+export function resolveAssetUrl(url: string | null | undefined): string {
+  if (!url) {
+    return '';
+  }
+  if (/^https?:\/\//.test(url)) {
+    return url;
+  }
+  return `${API_ORIGIN}${url}`;
+}
+
 const TOKEN_KEY = 'supermarket_customer_token';
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';

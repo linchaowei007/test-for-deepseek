@@ -11,6 +11,9 @@ coverage/
 .env.*.local
 !.env.example
 
+# API local uploads
+apps/api/var/
+
 # Miniprogram build output
 apps/miniprogram/dist/
 apps/miniprogram/.temp/

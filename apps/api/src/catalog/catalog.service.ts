@@ -1,6 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { PricingMode, ProductStatus, SkuStatus } from '@prisma/client';
 import { AppError, ErrorCode } from '@supermarket/shared';
+import { decodeImageUpload } from '../integrations/storage/image-upload';
+import { assertSafeObjectKey } from '../integrations/storage/object-key';
+import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -15,6 +19,7 @@ export interface CreateProductInput {
   storeId: string;
   name: string;
   description?: string;
+  imageObjectKeys?: string[];
   skus: CreateSkuInput[];
 }
 
@@ -25,12 +30,96 @@ export interface UpdateSkuInput {
   status?: SkuStatus;
 }
 
+export interface UpdateProductInput {
+  name?: string;
+  description?: string;
+  status?: ProductStatus;
+  imageObjectKeys?: string[];
+}
+
+export interface ProductImageView {
+  id: string;
+  objectKey: string;
+  url: string;
+  sortOrder: number;
+}
+
+export interface UploadProductImageResult {
+  objectKey: string;
+  url: string;
+  contentType: string;
+  size: number;
+}
+
+const productImageOrderBy = [
+  { sortOrder: 'asc' as const },
+  { createdAt: 'asc' as const },
+];
+
 @Injectable()
 export class CatalogService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly inventoryService: InventoryService,
+    private readonly storageService: StorageService,
   ) {}
+
+  private toProductImages(
+    images: Array<{ id: string; objectKey: string; sortOrder: number }>,
+  ): ProductImageView[] {
+    return images.map((image) => ({
+      id: image.id,
+      objectKey: image.objectKey,
+      sortOrder: image.sortOrder,
+      url: this.storageService.getPublicUrl(image.objectKey),
+    }));
+  }
+
+  private async validateImageObjectKeys(objectKeys: string[] | undefined): Promise<void> {
+    if (!objectKeys) {
+      return;
+    }
+    if (new Set(objectKeys).size !== objectKeys.length) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, '图片列表包含重复图片', 400);
+    }
+    for (const objectKey of objectKeys) {
+      assertSafeObjectKey(objectKey);
+      if (!(await this.storageService.exists(objectKey))) {
+        throw new AppError(ErrorCode.VALIDATION_ERROR, `图片不存在或已失效: ${objectKey}`, 400);
+      }
+    }
+  }
+
+  private async cleanupOrphanImage(objectKey: string): Promise<void> {
+    const remainingProductRefs = await this.prisma.productImage.count({
+      where: { objectKey },
+    });
+    if (remainingProductRefs > 0) {
+      return;
+    }
+    const url = this.storageService.getPublicUrl(objectKey);
+    const orderRefs = await this.prisma.orderItem.count({ where: { productImageUrl: url } });
+    if (orderRefs > 0) {
+      return;
+    }
+    try {
+      await this.storageService.delete(objectKey);
+    } catch {
+      // 对象清理失败不影响商品图片解绑
+    }
+  }
+
+  async uploadImage(base64Data: string): Promise<UploadProductImageResult> {
+    const decoded = decodeImageUpload(base64Data);
+    const objectKey = `products/${randomUUID()}.${decoded.ext}`;
+    await this.storageService.put(objectKey, decoded.data, decoded.contentType);
+    return {
+      objectKey,
+      url: this.storageService.getPublicUrl(objectKey),
+      contentType: decoded.contentType,
+      size: decoded.data.length,
+    };
+  }
 
   async listAdminProducts(storeId: string): Promise<
     Array<{
@@ -39,6 +128,7 @@ export class CatalogService {
       description: string | null;
       status: ProductStatus;
       createdAt: Date;
+      images: ProductImageView[];
       skus: Array<{
         id: string;
         name: string;
@@ -62,6 +152,7 @@ export class CatalogService {
       where: { deletedAt: null },
       orderBy: { createdAt: 'desc' },
       include: {
+        images: { orderBy: productImageOrderBy },
         skus: {
           where: { deletedAt: null },
           orderBy: { createdAt: 'asc' },
@@ -76,6 +167,7 @@ export class CatalogService {
       description: product.description,
       status: product.status,
       createdAt: product.createdAt,
+      images: this.toProductImages(product.images),
       skus: product.skus.map((sku) => {
         const inventory = sku.inventories[0];
         return {
@@ -91,11 +183,12 @@ export class CatalogService {
     }));
   }
 
-  createProduct(input: CreateProductInput): Promise<{
+  async createProduct(input: CreateProductInput): Promise<{
     id: string;
     name: string;
     description: string | null;
     status: ProductStatus;
+    images: ProductImageView[];
     skus: Array<{
       id: string;
       name: string;
@@ -106,6 +199,8 @@ export class CatalogService {
       reserved: number;
     }>;
   }> {
+    await this.validateImageObjectKeys(input.imageObjectKeys);
+
     return this.prisma.$transaction(async (tx) => {
       const store = await tx.store.findFirst({
         where: { id: input.storeId, deletedAt: null },
@@ -120,6 +215,21 @@ export class CatalogService {
           name: input.name,
           description: input.description ?? null,
         },
+      });
+
+      const imageKeys = input.imageObjectKeys ?? [];
+      if (imageKeys.length > 0) {
+        await tx.productImage.createMany({
+          data: imageKeys.map((objectKey, index) => ({
+            productId: product.id,
+            objectKey,
+            sortOrder: index,
+          })),
+        });
+      }
+      const images = await tx.productImage.findMany({
+        where: { productId: product.id },
+        orderBy: productImageOrderBy,
       });
 
       const skus = [];
@@ -154,9 +264,81 @@ export class CatalogService {
         name: product.name,
         description: product.description,
         status: product.status,
+        images: this.toProductImages(images),
         skus,
       };
     });
+  }
+
+  async updateProduct(
+    productId: string,
+    input: UpdateProductInput,
+  ): Promise<{
+    id: string;
+    name: string;
+    description: string | null;
+    status: ProductStatus;
+    updatedAt: Date;
+    images: ProductImageView[];
+  }> {
+    const existing = await this.prisma.product.findFirst({
+      where: { id: productId, deletedAt: null },
+      include: { images: { orderBy: productImageOrderBy } },
+    });
+    if (!existing) {
+      throw new AppError(ErrorCode.NOT_FOUND, '商品不存在', 404);
+    }
+    await this.validateImageObjectKeys(input.imageObjectKeys);
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (input.name !== undefined || input.description !== undefined || input.status !== undefined) {
+        await tx.product.update({
+          where: { id: productId },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.description !== undefined
+              ? { description: input.description.length > 0 ? input.description : null }
+              : {}),
+            ...(input.status !== undefined ? { status: input.status } : {}),
+          },
+        });
+      }
+      if (input.imageObjectKeys !== undefined) {
+        await tx.productImage.deleteMany({ where: { productId } });
+        if (input.imageObjectKeys.length > 0) {
+          await tx.productImage.createMany({
+            data: input.imageObjectKeys.map((objectKey, index) => ({
+              productId,
+              objectKey,
+              sortOrder: index,
+            })),
+          });
+        }
+      }
+      return tx.product.findUniqueOrThrow({
+        where: { id: productId },
+        include: { images: { orderBy: productImageOrderBy } },
+      });
+    });
+
+    if (input.imageObjectKeys !== undefined) {
+      const nextKeys = new Set(input.imageObjectKeys);
+      const removedKeys = existing.images
+        .map((image) => image.objectKey)
+        .filter((objectKey) => !nextKeys.has(objectKey));
+      for (const objectKey of removedKeys) {
+        await this.cleanupOrphanImage(objectKey);
+      }
+    }
+
+    return {
+      id: updated.id,
+      name: updated.name,
+      description: updated.description,
+      status: updated.status,
+      updatedAt: updated.updatedAt,
+      images: this.toProductImages(updated.images),
+    };
   }
 
   async updateSku(skuId: string, input: UpdateSkuInput): Promise<{
@@ -203,6 +385,7 @@ export class CatalogService {
       id: string;
       name: string;
       description: string | null;
+      images: ProductImageView[];
       skus: Array<{
         id: string;
         name: string;
@@ -236,6 +419,7 @@ export class CatalogService {
       },
       orderBy: { createdAt: 'desc' },
       include: {
+        images: { orderBy: productImageOrderBy },
         skus: {
           where: { deletedAt: null, status: 'ON_SALE' },
           orderBy: { createdAt: 'asc' },
@@ -250,6 +434,7 @@ export class CatalogService {
         id: product.id,
         name: product.name,
         description: product.description,
+        images: this.toProductImages(product.images),
         skus: product.skus.map((sku) => ({
           id: sku.id,
           name: sku.name,

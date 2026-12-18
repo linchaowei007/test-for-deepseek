@@ -1,8 +1,8 @@
-import { Text, View } from '@tarojs/components';
+import { Image, Text, View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useRef, useState } from 'react';
 import { calculateWeightPriceCents, formatPrice } from '@supermarket/shared';
-import { getErrorMessage } from '../../api/http';
+import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { getDefaultStoreId, quoteCart } from '../../api/shop';
 import type { QuoteResponse } from '../../api/types';
 import {
@@ -17,6 +17,7 @@ interface DisplayLine {
   skuId: string;
   productName: string;
   skuName: string;
+  productImageUrl: string | null;
   unitPriceCents: number;
   pricingMode: 'PIECE' | 'WEIGHT';
   estimatedWeightGrams: number | null;
@@ -104,6 +105,7 @@ export default function CartPage() {
         skuId: item.skuId,
         productName: item.productName,
         skuName: item.skuName,
+        productImageUrl: item.productImageUrl ?? null,
         unitPriceCents: item.unitPriceCents,
         pricingMode,
         estimatedWeightGrams,
@@ -155,8 +157,15 @@ export default function CartPage() {
         <>
           {lines.map((line) => (
             <View key={line.skuId} className='card cart-item'>
-              <View className='row-between'>
-                <View style={{ flex: 1 }}>
+              <View className='cart-item__main'>
+                {line.productImageUrl ? (
+                  <Image
+                    className='cart-item__thumb'
+                    src={resolveAssetUrl(line.productImageUrl)}
+                    mode='aspectFill'
+                  />
+                ) : null}
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <View className='subtitle'>{line.productName}</View>
                   <View className='muted'>{line.skuName}</View>
                 </View>

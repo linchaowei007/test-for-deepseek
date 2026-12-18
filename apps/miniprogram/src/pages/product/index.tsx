@@ -1,8 +1,8 @@
-import { Input, Text, View } from '@tarojs/components';
+import { Image, Input, Swiper, SwiperItem, Text, View } from '@tarojs/components';
 import Taro, { useLoad, useRouter } from '@tarojs/taro';
 import { useState } from 'react';
 import { calculateWeightPriceCents, formatPrice } from '@supermarket/shared';
-import { getErrorMessage } from '../../api/http';
+import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { getDefaultStoreId, getStorefront } from '../../api/shop';
 import type { StoreInfo, StorefrontProduct } from '../../api/types';
 import { addToCart, getCartCount } from '../../cart';
@@ -108,6 +108,7 @@ export default function ProductPage() {
           skuId: selectedSku.id,
           productName: product.name,
           skuName: selectedSku.name,
+          productImageUrl: product.images?.[0]?.url,
           unitPriceCents: selectedSku.priceCents,
           pricingMode: 'WEIGHT',
           estimatedWeightGrams: parsedWeight,
@@ -120,6 +121,7 @@ export default function ProductPage() {
           skuId: selectedSku.id,
           productName: product.name,
           skuName: selectedSku.name,
+          productImageUrl: product.images?.[0]?.url,
           unitPriceCents: selectedSku.priceCents,
           pricingMode: 'PIECE',
         },
@@ -155,6 +157,27 @@ export default function ProductPage() {
       {product && store ? (
         <>
           <View className='card product-hero'>
+            {product.images && product.images.length > 0 ? (
+              product.images.length > 1 ? (
+                <Swiper className='product-hero__swiper' indicatorDots circular>
+                  {product.images.map((image, index) => (
+                    <SwiperItem key={image.id ?? `${image.url}-${index}`}>
+                      <Image
+                        className='product-hero__image'
+                        src={resolveAssetUrl(image.url)}
+                        mode='aspectFill'
+                      />
+                    </SwiperItem>
+                  ))}
+                </Swiper>
+              ) : (
+                <Image
+                  className='product-hero__image product-hero__image--single'
+                  src={resolveAssetUrl(product.images[0]?.url)}
+                  mode='aspectFill'
+                />
+              )
+            ) : null}
             <View className='product-hero__name'>{product.name}</View>
             {product.description ? (
               <View className='product-hero__desc'>{product.description}</View>

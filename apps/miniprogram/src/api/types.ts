@@ -25,10 +25,18 @@ export interface StorefrontSku {
   availableStock: number;
 }
 
+export interface ProductImage {
+  id?: string;
+  objectKey?: string;
+  url: string;
+  sortOrder?: number;
+}
+
 export interface StorefrontProduct {
   id: string;
   name: string;
   description: string | null;
+  images: ProductImage[];
   skus: StorefrontSku[];
 }
 
@@ -41,6 +49,7 @@ export interface QuoteLine {
   skuId: string;
   productName: string;
   skuName: string;
+  productImageUrl: string | null;
   unitPriceCents: number;
   pricingMode: PricingMode;
   estimatedWeightGrams: number | null;
@@ -71,6 +80,7 @@ export interface OrderItem {
   skuId?: string;
   productName: string;
   skuName: string;
+  productImageUrl?: string | null;
   unitPriceCents: number;
   quantity: number;
   subtotalCents: number;

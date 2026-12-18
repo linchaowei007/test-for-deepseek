@@ -12,6 +12,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { LocalStorageDriver } from '../integrations/storage/local-storage.driver';
+import { StorageService } from '../integrations/storage/storage.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrdersService } from '../orders/orders.service';
 import { PaymentsService } from '../payments/payments.service';
@@ -30,7 +32,11 @@ const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
-const pricingService = new PricingService(prismaService, couponService);
+const pricingService = new PricingService(
+  prismaService,
+  couponService,
+  new StorageService(new LocalStorageDriver()),
+);
 const ordersService = new OrdersService(
   prismaService,
   pricingService,

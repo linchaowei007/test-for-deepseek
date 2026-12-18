@@ -5,3 +5,11 @@
   gap: 16rpx;
   padding: 10rpx 0;
 }
+
+.order-item__thumb {
+  width: 88rpx;
+  height: 88rpx;
+  border-radius: 12rpx;
+  flex-shrink: 0;
+  background: #eef2ef;
+}

@@ -61,9 +61,22 @@
 
 .product-card__head {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: flex-start;
   gap: 16rpx;
+}
+
+.product-card__cover {
+  width: 160rpx;
+  height: 160rpx;
+  border-radius: 16rpx;
+  flex-shrink: 0;
+  background: #eef2ef;
+}
+
+.product-card__body {
+  flex: 1;
+  min-width: 0;
 }
 
 .product-card__name {

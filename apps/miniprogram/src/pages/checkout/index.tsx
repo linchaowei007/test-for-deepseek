@@ -1,8 +1,8 @@
-import { Text, Textarea, View } from '@tarojs/components';
+import { Image, Text, Textarea, View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useRef, useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
-import { getErrorMessage } from '../../api/http';
+import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { createOrder, getDefaultStore, listAddresses, listMyCoupons, mockPay, quoteCart } from '../../api/shop';
 import type { Address, MyCoupon, QuoteResponse, StoreInfo } from '../../api/types';
 import { clearCart, getCart, type CartItem } from '../../cart';
@@ -259,7 +259,14 @@ export default function CheckoutPage() {
               </View>
               {quote.lines.map((line) => (
                 <View key={line.skuId} className='checkout-line'>
-                  <View style={{ flex: 1 }}>
+                  {line.productImageUrl ? (
+                    <Image
+                      className='checkout-line__thumb'
+                      src={resolveAssetUrl(line.productImageUrl)}
+                      mode='aspectFill'
+                    />
+                  ) : null}
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <View className='subtitle'>{line.productName}</View>
                     <View className='muted'>
                       {line.pricingMode === 'WEIGHT'

@@ -51,12 +51,26 @@ export interface AdminSku {
   reserved: number;
 }
 
+export interface AdminProductImage {
+  id: string;
+  objectKey: string;
+  url: string;
+  sortOrder: number;
+}
+
+export interface UploadedProductImage {
+  id?: string;
+  objectKey: string;
+  url: string;
+}
+
 export interface AdminProduct {
   id: string;
   name: string;
   description: string | null;
   status: SaleStatus;
   createdAt: string;
+  images: AdminProductImage[];
   skus: AdminSku[];
 }
 
@@ -64,12 +78,36 @@ export interface CreateProductPayload {
   storeId: string;
   name: string;
   description?: string;
+  imageObjectKeys?: string[];
   skus: Array<{
     name: string;
     priceCents: number;
     pricingMode?: PricingMode;
     stock: number;
   }>;
+}
+
+export interface UpdateProductPayload {
+  name?: string;
+  description?: string;
+  status?: SaleStatus;
+  imageObjectKeys?: string[];
+}
+
+export interface UploadImageResult {
+  objectKey: string;
+  url: string;
+  contentType: string;
+  size: number;
+}
+
+export interface UpdatedProduct {
+  id: string;
+  name: string;
+  description: string | null;
+  status: SaleStatus;
+  updatedAt: string;
+  images: AdminProductImage[];
 }
 
 export interface UpdateSkuPayload {
@@ -297,6 +335,18 @@ export const adminApi = {
     return request<AdminProduct>('/admin/products', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  updateProduct(productId: string, payload: UpdateProductPayload): Promise<UpdatedProduct> {
+    return request<UpdatedProduct>(`/admin/products/${encodeURIComponent(productId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  uploadImage(data: string): Promise<UploadImageResult> {
+    return request<UploadImageResult>('/admin/uploads/images', {
+      method: 'POST',
+      body: JSON.stringify({ data }),
     }).then((res) => res.data);
   },
   updateSku(skuId: string, payload: UpdateSkuPayload): Promise<AdminSku> {

@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { PricingMode, SkuStatus } from '@prisma/client';
+import { PricingMode, ProductStatus, SkuStatus } from '@prisma/client';
 import { z } from 'zod';
 import { AdminRoles } from '../auth/admin-role.decorator';
 import { AdminRolesGuard } from '../auth/admin-roles.guard';
@@ -13,10 +13,16 @@ const listProductsQuerySchema = z.object({
 
 type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;
 
+const imageObjectKeysSchema = z
+  .array(z.string().trim().min(1).max(200))
+  .max(9)
+  .refine((keys) => new Set(keys).size === keys.length, { message: '图片列表包含重复图片' });
+
 const createProductSchema = z.strictObject({
   storeId: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(500).optional(),
+  imageObjectKeys: imageObjectKeysSchema.optional(),
   skus: z
     .array(
       z.strictObject({
@@ -31,6 +37,30 @@ const createProductSchema = z.strictObject({
 });
 
 type CreateProductDto = z.infer<typeof createProductSchema>;
+
+const updateProductSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(100).optional(),
+    description: z.string().trim().max(500).optional(),
+    status: z.enum(['ON_SALE', 'OFF_SALE']).optional(),
+    imageObjectKeys: imageObjectKeysSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined ||
+      value.description !== undefined ||
+      value.status !== undefined ||
+      value.imageObjectKeys !== undefined,
+    { message: '至少提供一个需要更新的字段' },
+  );
+
+type UpdateProductDto = z.infer<typeof updateProductSchema>;
+
+const uploadImageSchema = z.strictObject({
+  data: z.string().min(1),
+});
+
+type UploadImageDto = z.infer<typeof uploadImageSchema>;
 
 const updateSkuSchema = z
   .strictObject({
@@ -69,6 +99,26 @@ export class AdminCatalogController {
     @Body(new ZodValidationPipe(createProductSchema)) body: CreateProductDto,
   ): ReturnType<CatalogService['createProduct']> {
     return this.catalogService.createProduct(body);
+  }
+
+  @Patch('products/:productId')
+  @AdminRoles('ADMIN')
+  updateProduct(
+    @Param('productId') productId: string,
+    @Body(new ZodValidationPipe(updateProductSchema)) body: UpdateProductDto,
+  ): ReturnType<CatalogService['updateProduct']> {
+    return this.catalogService.updateProduct(productId, {
+      ...body,
+      status: body.status as ProductStatus | undefined,
+    });
+  }
+
+  @Post('uploads/images')
+  @AdminRoles('ADMIN')
+  uploadImage(
+    @Body(new ZodValidationPipe(uploadImageSchema)) body: UploadImageDto,
+  ): ReturnType<CatalogService['uploadImage']> {
+    return this.catalogService.uploadImage(body.data);
   }
 
   @Patch('skus/:skuId')

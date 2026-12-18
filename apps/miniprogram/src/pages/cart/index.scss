@@ -1,3 +1,17 @@
+.cart-item__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 16rpx;
+}
+
+.cart-item__thumb {
+  width: 112rpx;
+  height: 112rpx;
+  border-radius: 16rpx;
+  flex-shrink: 0;
+  background: #eef2ef;
+}
+
 .cart-item__remove {
   padding: 8rpx 12rpx;
 }

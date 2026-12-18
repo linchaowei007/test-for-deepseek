@@ -1,8 +1,8 @@
-import { Text, View } from '@tarojs/components';
+import { Image, Text, View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
-import { getErrorMessage } from '../../api/http';
+import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { cancelOrder, listOrders, mockPay } from '../../api/shop';
 import type { OrderSummary } from '../../api/types';
 import { formatDateTime, orderStatusLabel } from '../../utils/format';
@@ -115,7 +115,14 @@ export default function OrdersPage() {
             <View className='divider' />
             {order.items.map((item, index) => (
               <View key={item.id ?? `${item.productName}-${index}`} className='order-item'>
-                <View style={{ flex: 1 }}>
+                {item.productImageUrl ? (
+                  <Image
+                    className='order-item__thumb'
+                    src={resolveAssetUrl(item.productImageUrl)}
+                    mode='aspectFill'
+                  />
+                ) : null}
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <View className='subtitle'>{item.productName}</View>
                   <View className='muted'>
                     {item.pricingMode === 'WEIGHT'

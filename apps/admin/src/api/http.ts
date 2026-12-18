@@ -2,6 +2,17 @@ import type { ApiResponse } from '@supermarket/shared';
 import { clearAdminToken, getAdminToken, notifyAdminUnauthorized } from '../auth';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
+const API_ORIGIN = /^https?:\/\//.test(API_BASE_URL) ? new URL(API_BASE_URL).origin : '';
+
+export function resolveAssetUrl(url: string | null | undefined): string {
+  if (!url) {
+    return '';
+  }
+  if (/^https?:\/\//.test(url)) {
+    return url;
+  }
+  return `${API_ORIGIN}${url}`;
+}
 
 export interface RequestOptions extends RequestInit {
   auth?: boolean;

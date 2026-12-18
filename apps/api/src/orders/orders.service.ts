@@ -119,6 +119,7 @@ export class OrdersService {
                 skuId: line.skuId,
                 productName: line.productName,
                 skuName: line.skuName,
+                productImageUrl: line.productImageUrl,
                 unitPriceCents: line.unitPriceCents,
                 pricingMode: line.pricingMode,
                 estimatedWeightGrams: line.estimatedWeightGrams,

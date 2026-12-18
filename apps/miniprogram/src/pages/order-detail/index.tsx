@@ -1,8 +1,8 @@
-import { Input, Text, View } from '@tarojs/components';
+import { Image, Input, Text, View } from '@tarojs/components';
 import Taro, { useLoad, useRouter } from '@tarojs/taro';
 import { useEffect, useState } from 'react';
 import { formatPrice } from '@supermarket/shared';
-import { getErrorMessage } from '../../api/http';
+import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { cancelOrder, getOrder, mockPay, requestOrderRefund } from '../../api/shop';
 import type { OrderDetail } from '../../api/types';
 import {
@@ -286,7 +286,14 @@ export default function OrderDetailPage() {
             </View>
             {order.items.map((item, index) => (
               <View key={item.id ?? `${item.productName}-${index}`} className='detail-line'>
-                <View style={{ flex: 1 }}>
+                {item.productImageUrl ? (
+                  <Image
+                    className='detail-thumb'
+                    src={resolveAssetUrl(item.productImageUrl)}
+                    mode='aspectFill'
+                  />
+                ) : null}
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <View>{item.productName}</View>
                   {item.pricingMode === 'WEIGHT' ? (
                     <>

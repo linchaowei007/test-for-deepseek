@@ -3,12 +3,14 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { formatPrice, type PricingMode } from '@supermarket/shared';
 import AdminLogin from './AdminLogin.vue';
+import ProductImageManager from './components/ProductImageManager.vue';
 import {
   ADMIN_UNAUTHORIZED_EVENT,
   clearAdminToken,
   getAdminToken,
   setAdminToken,
 } from './auth';
+import { resolveAssetUrl } from './api/http';
 import {
   adminApi,
   type AdminAccount,
@@ -19,6 +21,7 @@ import {
   type AdminOrderDetail,
   type AdminPrincipal,
   type AdminProduct,
+  type AdminProductImage,
   type AdminRefund,
   type AdminRole,
   type AdminSku,
@@ -27,13 +30,16 @@ import {
   type SaleStatus,
   type Store,
   type SupplementCharge,
+  type UploadedProductImage,
 } from './api/admin';
 
 interface SkuRow {
   productId: string;
   productName: string;
   description: string | null;
+  images: AdminProductImage[];
   sku: AdminSku;
+  isFirstSku: boolean;
 }
 
 const currentAdmin = ref<AdminPrincipal | null>(null);
@@ -56,11 +62,13 @@ const loadingAccounts = ref(false);
 
 const skuRows = computed<SkuRow[]>(() =>
   products.value.flatMap((product) =>
-    product.skus.map((sku) => ({
+    product.skus.map((sku, index) => ({
       productId: product.id,
       productName: product.name,
       description: product.description,
+      images: product.images ?? [],
       sku,
+      isFirstSku: index === 0,
     })),
   ),
 );
@@ -300,6 +308,7 @@ async function submitIssueCoupon(): Promise<void> {
 
 const createDialogVisible = ref(false);
 const creating = ref(false);
+const createImages = ref<UploadedProductImage[]>([]);
 const createForm = reactive({
   name: '',
   description: '',
@@ -320,6 +329,7 @@ function openCreateDialog(): void {
   createForm.priceCents = 100;
   createForm.pricingMode = 'PIECE';
   createForm.stock = 10;
+  createImages.value = [];
   createDialogVisible.value = true;
 }
 
@@ -337,6 +347,7 @@ async function submitCreate(): Promise<void> {
       storeId: selectedStoreId.value,
       name: createForm.name.trim(),
       description: createForm.description.trim() || undefined,
+      imageObjectKeys: createImages.value.map((image) => image.objectKey),
       skus: [
         {
           name: createForm.skuName.trim(),
@@ -353,6 +364,53 @@ async function submitCreate(): Promise<void> {
     showError(error, '创建商品失败');
   } finally {
     creating.value = false;
+  }
+}
+
+const productEditDialogVisible = ref(false);
+const savingProduct = ref(false);
+const productEditImages = ref<UploadedProductImage[]>([]);
+const productEditForm = reactive({
+  productId: '',
+  name: '',
+  description: '',
+});
+
+function openProductEditDialog(row: SkuRow): void {
+  const product = products.value.find((item) => item.id === row.productId);
+  if (!product) {
+    return;
+  }
+  productEditForm.productId = product.id;
+  productEditForm.name = product.name;
+  productEditForm.description = product.description ?? '';
+  productEditImages.value = (product.images ?? []).map((image) => ({
+    id: image.id,
+    objectKey: image.objectKey,
+    url: image.url,
+  }));
+  productEditDialogVisible.value = true;
+}
+
+async function submitProductEdit(): Promise<void> {
+  if (!productEditForm.name.trim()) {
+    ElMessage.warning('请填写商品名称');
+    return;
+  }
+  savingProduct.value = true;
+  try {
+    await adminApi.updateProduct(productEditForm.productId, {
+      name: productEditForm.name.trim(),
+      description: productEditForm.description.trim(),
+      imageObjectKeys: productEditImages.value.map((image) => image.objectKey),
+    });
+    ElMessage.success('商品已更新');
+    productEditDialogVisible.value = false;
+    await loadProducts();
+  } catch (error) {
+    showError(error, '更新商品失败');
+  } finally {
+    savingProduct.value = false;
   }
 }
 
@@ -783,6 +841,7 @@ function resetDashboard(): void {
   detailVisible.value = false;
   orderDetail.value = null;
   createDialogVisible.value = false;
+  productEditDialogVisible.value = false;
   editDialogVisible.value = false;
   stockDialogVisible.value = false;
   createCouponDialogVisible.value = false;
@@ -1084,8 +1143,24 @@ onBeforeUnmount(() => {
             >
               <el-table-column label="商品">
                 <template #default="{ row }">
-                  <div class="product-name">{{ row.productName }}</div>
-                  <div v-if="row.description" class="muted">{{ row.description }}</div>
+                  <div class="product-cell">
+                    <el-image
+                      v-if="row.images?.length"
+                      class="product-thumb"
+                      :src="resolveAssetUrl(row.images[0].url)"
+                      :preview-src-list="row.images.map((image: AdminProductImage) => resolveAssetUrl(image.url))"
+                      preview-teleported
+                      fit="cover"
+                    />
+                    <div v-else class="product-thumb product-thumb--empty">无图</div>
+                    <div>
+                      <div class="product-name">{{ row.productName }}</div>
+                      <div v-if="row.description" class="muted">{{ row.description }}</div>
+                      <div v-if="row.images?.length > 1" class="muted">
+                        共 {{ row.images.length }} 张图片
+                      </div>
+                    </div>
+                  </div>
                 </template>
               </el-table-column>
               <el-table-column prop="sku.name" label="规格" min-width="120" />
@@ -1111,8 +1186,16 @@ onBeforeUnmount(() => {
               </el-table-column>
               <el-table-column prop="sku.stock" label="可售库存" width="110" />
               <el-table-column prop="sku.reserved" label="已预占" width="100" />
-              <el-table-column v-if="isAdmin" label="操作" width="180">
+              <el-table-column v-if="isAdmin" label="操作" width="250">
                 <template #default="{ row }">
+                  <el-button
+                    v-if="row.isFirstSku"
+                    link
+                    type="primary"
+                    @click="openProductEditDialog(row)"
+                  >
+                    编辑商品
+                  </el-button>
                   <el-button link type="primary" @click="openEditDialog(row)">编辑</el-button>
                   <el-button link type="primary" @click="openStockDialog(row)">改库存</el-button>
                 </template>
@@ -1381,13 +1464,16 @@ onBeforeUnmount(() => {
       </el-card>
     </el-main>
 
-    <el-dialog v-model="createDialogVisible" title="新增商品" width="460px">
+    <el-dialog v-model="createDialogVisible" title="新增商品" width="600px">
       <el-form label-width="100px">
         <el-form-item label="商品名称" required>
           <el-input v-model="createForm.name" maxlength="100" placeholder="例如：农夫山泉 550ml" />
         </el-form-item>
         <el-form-item label="商品描述">
           <el-input v-model="createForm.description" maxlength="500" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="商品图片">
+          <ProductImageManager v-model="createImages" />
         </el-form-item>
         <el-form-item label="规格名称" required>
           <el-input v-model="createForm.skuName" maxlength="100" placeholder="例如：550ml/瓶" />
@@ -1411,6 +1497,26 @@ onBeforeUnmount(() => {
       <template #footer>
         <el-button @click="createDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="creating" @click="submitCreate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="productEditDialogVisible" title="编辑商品" width="600px">
+      <el-form label-width="100px">
+        <el-form-item label="商品名称" required>
+          <el-input v-model="productEditForm.name" maxlength="100" />
+        </el-form-item>
+        <el-form-item label="商品描述">
+          <el-input v-model="productEditForm.description" maxlength="500" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="商品图片">
+          <ProductImageManager v-model="productEditImages" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="productEditDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingProduct" @click="submitProductEdit">
+          保存
+        </el-button>
       </template>
     </el-dialog>
 
@@ -1961,6 +2067,28 @@ onBeforeUnmount(() => {
 
 .product-name {
   font-weight: 500;
+}
+
+.product-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.product-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.product-thumb--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f5f7fa;
+  color: #c0c4cc;
+  font-size: 12px;
 }
 
 .muted {
