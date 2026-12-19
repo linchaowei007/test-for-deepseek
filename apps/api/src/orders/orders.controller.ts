@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, Post, UseGuards } from '@nestjs/common';
 import { CustomerAuthGuard } from '../auth/customer-auth.guard';
 import { CurrentCustomer } from '../auth/current-customer.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
@@ -41,6 +41,7 @@ export class OrdersController {
   }
 
   @Post(':orderId/confirm-receipt')
+  @HttpCode(HttpStatus.OK)
   confirmReceipt(
     @CurrentCustomer() customerId: string,
     @Param('orderId') orderId: string,

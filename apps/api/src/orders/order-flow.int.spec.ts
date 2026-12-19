@@ -266,15 +266,15 @@ describe('Order fulfillment flow (integration)', () => {
     });
     const statusLogCount = await prisma.orderStatusLog.count({ where: { orderId: order.id } });
 
-    await expect(ordersService.confirmReceipt(customerId, order.id)).rejects.toMatchObject({
-      code: 'INVALID_ORDER_STATUS',
-    });
+    const repeated = await ordersService.confirmReceipt(customerId, order.id);
+    expect(repeated.id).toBe(order.id);
+    expect(repeated.status).toBe(OrderStatus.COMPLETED);
     expect(await prisma.orderStatusLog.count({ where: { orderId: order.id } })).toBe(
       statusLogCount,
     );
   });
 
-  it('rejects confirm receipt when the order is not DELIVERING', async () => {
+  it('rejects confirm receipt when the order is not DELIVERING or COMPLETED', async () => {
     const order = await createPendingOrder('confirm-status');
     await expect(ordersService.confirmReceipt(customerId, order.id)).rejects.toMatchObject({
       code: 'INVALID_ORDER_STATUS',
@@ -309,12 +309,12 @@ describe('Order fulfillment flow (integration)', () => {
     const rejected = results.filter(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
-    expect(fulfilled).toHaveLength(1);
-    expect(fulfilled[0]?.value.status).toBe(OrderStatus.COMPLETED);
-    expect(rejected).toHaveLength(2);
-    for (const result of rejected) {
-      expect(result.reason).toMatchObject({ code: 'INVALID_ORDER_STATUS' });
+    expect(fulfilled).toHaveLength(3);
+    for (const result of fulfilled) {
+      expect(result.value.id).toBe(order.id);
+      expect(result.value.status).toBe(OrderStatus.COMPLETED);
     }
+    expect(rejected).toHaveLength(0);
     expect(
       await prisma.orderStatusLog.count({
         where: { orderId: order.id, toStatus: OrderStatus.COMPLETED },

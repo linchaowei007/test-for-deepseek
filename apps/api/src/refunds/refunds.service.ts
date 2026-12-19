@@ -5,7 +5,7 @@ import {
   RefundStatus,
   RefundType,
 } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   AppError,
   ErrorCode,
@@ -32,6 +32,20 @@ import type {
 } from './refund.schema';
 
 const REFUND_EVIDENCE_PREFIX = 'refunds/';
+const EVIDENCE_UPLOAD_MINUTE_MS = 60 * 1000;
+const EVIDENCE_UPLOAD_DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface RefundEvidenceUploadQuota {
+  perMinute: number;
+  perDay: number;
+}
+
+export const REFUND_EVIDENCE_UPLOAD_QUOTA = Symbol('REFUND_EVIDENCE_UPLOAD_QUOTA');
+
+export const DEFAULT_REFUND_EVIDENCE_UPLOAD_QUOTA: RefundEvidenceUploadQuota = {
+  perMinute: 10,
+  perDay: 50,
+};
 
 const REFUNDABLE_STATUSES: readonly OrderStatus[] = [
   OrderStatus.PAID,
@@ -127,18 +141,64 @@ export class RefundService {
     private readonly prisma: PrismaService,
     private readonly wechatPayService: WechatPayService,
     private readonly storageService: StorageService,
+    @Inject(REFUND_EVIDENCE_UPLOAD_QUOTA)
+    private readonly evidenceUploadQuota: RefundEvidenceUploadQuota = DEFAULT_REFUND_EVIDENCE_UPLOAD_QUOTA,
   ) {}
 
-  async uploadEvidenceImage(base64Data: string): Promise<UploadRefundEvidenceResult> {
+  async uploadEvidenceImage(
+    customerId: string,
+    base64Data: string,
+    now: Date = new Date(),
+  ): Promise<UploadRefundEvidenceResult> {
     const decoded = decodeImageUpload(base64Data);
     const objectKey = `${REFUND_EVIDENCE_PREFIX}${randomUUID()}.${decoded.ext}`;
-    await this.storageService.put(objectKey, decoded.data, decoded.contentType);
+    const uploadId = await this.reserveEvidenceUpload(customerId, objectKey, now);
+    try {
+      await this.storageService.put(objectKey, decoded.data, decoded.contentType);
+    } catch (error) {
+      await this.prisma.refundEvidenceUpload
+        .delete({ where: { id: uploadId } })
+        .catch(() => undefined);
+      throw error;
+    }
     return {
       objectKey,
       url: this.storageService.getPublicUrl(objectKey),
       contentType: decoded.contentType,
       size: decoded.data.length,
     };
+  }
+
+  private reserveEvidenceUpload(
+    customerId: string,
+    objectKey: string,
+    now: Date,
+  ): Promise<string> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM customers WHERE id = ${customerId} FOR UPDATE`;
+
+      const minuteStart = new Date(now.getTime() - EVIDENCE_UPLOAD_MINUTE_MS);
+      const minuteCount = await tx.refundEvidenceUpload.count({
+        where: { customerId, createdAt: { gte: minuteStart, lte: now } },
+      });
+      if (minuteCount >= this.evidenceUploadQuota.perMinute) {
+        throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '凭证上传过于频繁，请稍后再试', 429);
+      }
+
+      const dayStart = new Date(now.getTime() - EVIDENCE_UPLOAD_DAY_MS);
+      const dayCount = await tx.refundEvidenceUpload.count({
+        where: { customerId, createdAt: { gte: dayStart, lte: now } },
+      });
+      if (dayCount >= this.evidenceUploadQuota.perDay) {
+        throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '今日凭证上传次数已达上限，请明天再试', 429);
+      }
+
+      const upload = await tx.refundEvidenceUpload.create({
+        data: { customerId, objectKey, createdAt: now },
+        select: { id: true },
+      });
+      return upload.id;
+    });
   }
 
   private async validateEvidenceObjectKeys(objectKeys: string[]): Promise<void> {

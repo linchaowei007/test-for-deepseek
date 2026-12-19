@@ -259,7 +259,7 @@
 
 ### POST /api/v1/orders/:orderId/confirm-receipt
 
-需要顾客登录态，仅可确认自己的订单（他人订单返回 `404 NOT_FOUND`）。仅 `DELIVERING` 状态订单可确认收货：校验 `OrderStateMachine` 后条件更新为 `COMPLETED` 并写入 `order_status_log`（备注“用户确认收货”）。并发或重复确认仅有一次流转成功，后续请求不重复写状态日志并返回 `409 INVALID_ORDER_STATUS`；订单存在待处理退款单（`PENDING`）时返回 `409 CONFLICT`。响应 `data` 为订单详情。
+需要顾客登录态，仅可确认自己的订单（他人订单返回 `404 NOT_FOUND`）。`DELIVERING` 状态订单会校验 `OrderStateMachine` 后条件更新为 `COMPLETED` 并写入 `order_status_log`（备注“用户确认收货”）。重复或并发请求幂等返回同一订单详情（HTTP 200），仅首次请求流转状态并写一条状态日志；订单存在待处理退款单（`PENDING`）时返回 `409 CONFLICT`；其他非 `DELIVERING` / `COMPLETED` 状态返回 `409 INVALID_ORDER_STATUS`。响应 `data` 为订单详情。
 
 ### POST /api/v1/orders/:orderId/cancel
 
@@ -344,7 +344,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 { "data": "data:image/png;base64,..." }
 ```
 
-服务端复用对象存储抽象，将图片保存到 `refunds/<uuid>.<ext>`；按文件头魔数校验仅支持 JPEG / PNG / WebP，单张不超过 2MB，其他类型或超限返回 `400 VALIDATION_ERROR`。响应 `data`：`{ objectKey, url, contentType, size }`。
+服务端复用对象存储抽象，将图片保存到 `refunds/<uuid>.<ext>`；按文件头魔数校验仅支持 JPEG / PNG / WebP，单张不超过 2MB，其他类型或超限返回 `400 VALIDATION_ERROR`。每次成功上传会记录到 `refund_evidence_uploads` 并按顾客限流：同一顾客 1 分钟内最多 10 次、24 小时内最多 50 次，超限返回 `429 TOO_MANY_REQUESTS`（图片校验失败不消耗配额），被拒绝的请求不会写入存储。响应 `data`：`{ objectKey, url, contentType, size }`。
 
 #### POST /api/v1/orders/:orderId/refunds
 

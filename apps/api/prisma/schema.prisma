@@ -158,11 +158,12 @@ model Customer {
   nickname  String?
   createdAt DateTime @default(now()) @map("created_at")
 
-  orders          Order[]
-  customerCoupons CustomerCoupon[]
-  refundOrders    RefundOrder[]
-  supplements     SupplementCharge[]
-  addresses       Address[]
+  orders                Order[]
+  customerCoupons       CustomerCoupon[]
+  refundOrders          RefundOrder[]
+  refundEvidenceUploads RefundEvidenceUpload[]
+  supplements           SupplementCharge[]
+  addresses             Address[]
 
   @@map("customers")
 }
@@ -341,6 +342,18 @@ model RefundEvidenceImage {
   @@unique([refundOrderId, objectKey])
   @@index([refundOrderId, sortOrder])
   @@map("refund_evidence_images")
+}
+
+model RefundEvidenceUpload {
+  id         String   @id @default(cuid())
+  customerId String   @map("customer_id")
+  objectKey  String   @map("object_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([customerId, createdAt])
+  @@map("refund_evidence_uploads")
 }
 
 model SupplementCharge {

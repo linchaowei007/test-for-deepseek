@@ -49,6 +49,7 @@ let pieceSkuId = '';
 let weightProductId = '';
 let weightSkuId = '';
 let customerId = '';
+const extraCustomerIds: string[] = [];
 const orderIds: string[] = [];
 const couponIds: string[] = [];
 let previousMockFlag: string | undefined;
@@ -155,9 +156,17 @@ afterAll(async () => {
     await prisma.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
   }
-  if (customerId) {
-    await prisma.customerCoupon.deleteMany({ where: { customerId } });
-    await prisma.customer.deleteMany({ where: { id: customerId } });
+  const customerIdsToCleanup = [customerId, ...extraCustomerIds].filter(Boolean);
+  if (customerIdsToCleanup.length > 0) {
+    await prisma.refundEvidenceUpload.deleteMany({
+      where: { customerId: { in: customerIdsToCleanup } },
+    });
+    await prisma.customerCoupon.deleteMany({
+      where: { customerId: { in: customerIdsToCleanup } },
+    });
+    await prisma.customer.deleteMany({
+      where: { id: { in: customerIdsToCleanup } },
+    });
   }
   if (couponIds.length > 0) {
     await prisma.coupon.deleteMany({ where: { id: { in: couponIds } } });
@@ -653,8 +662,14 @@ describe('Refund evidence images (integration)', () => {
   }
 
   it('uploads evidence through storage and returns image urls on refund views', async () => {
-    const first = await refundService.uploadEvidenceImage(pngBuffer('evidence-one').toString('base64'));
-    const second = await refundService.uploadEvidenceImage(pngBuffer('evidence-two').toString('base64'));
+    const first = await refundService.uploadEvidenceImage(
+      customerId,
+      pngBuffer('evidence-one').toString('base64'),
+    );
+    const second = await refundService.uploadEvidenceImage(
+      customerId,
+      pngBuffer('evidence-two').toString('base64'),
+    );
     expect(first.objectKey).toMatch(/^refunds\/[0-9a-f-]+\.png$/);
     expect(first.contentType).toBe('image/png');
     expect(first.url).toBe(`/api/v1/uploads/${first.objectKey}`);
@@ -703,12 +718,18 @@ describe('Refund evidence images (integration)', () => {
 
   it('rejects non-image uploads and invalid evidence object keys', async () => {
     await expect(
-      refundService.uploadEvidenceImage(Buffer.from('not-an-image').toString('base64')),
+      refundService.uploadEvidenceImage(
+        customerId,
+        Buffer.from('not-an-image').toString('base64'),
+      ),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
 
     const order = await createPieceOrder(2);
     await payOrder(order.id);
-    const valid = await refundService.uploadEvidenceImage(pngBuffer('valid').toString('base64'));
+    const valid = await refundService.uploadEvidenceImage(
+      customerId,
+      pngBuffer('valid').toString('base64'),
+    );
     await storageService.put('products/not-refund.png', pngBuffer('product'), 'image/png');
     const tooManyKeys: string[] = [];
     for (let index = 0; index < 7; index += 1) {
@@ -734,6 +755,74 @@ describe('Refund evidence images (integration)', () => {
       ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     }
     expect(await prisma.refundOrder.count({ where: { orderId: order.id } })).toBe(0);
+  });
+
+  it('limits evidence uploads by customer frequency and daily quota', async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const quotaCustomer = await prisma.customer.create({
+      data: { nickname: `凭证限流用户-${suffix}` },
+    });
+    extraCustomerIds.push(quotaCustomer.id);
+    const limitedService = new RefundService(prismaService, wechatPayService, storageService, {
+      perMinute: 2,
+      perDay: 3,
+    });
+    const start = new Date('2026-12-19T00:00:00.000Z');
+
+    const first = await limitedService.uploadEvidenceImage(
+      quotaCustomer.id,
+      pngBuffer('quota-one').toString('base64'),
+      start,
+    );
+    await limitedService.uploadEvidenceImage(
+      quotaCustomer.id,
+      pngBuffer('quota-two').toString('base64'),
+      new Date(start.getTime() + 1000),
+    );
+    expect(first.objectKey).toMatch(/^refunds\//);
+
+    await expect(
+      limitedService.uploadEvidenceImage(
+        quotaCustomer.id,
+        pngBuffer('quota-burst').toString('base64'),
+        new Date(start.getTime() + 2000),
+      ),
+    ).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      httpStatus: 429,
+      message: expect.stringContaining('频繁'),
+    });
+    expect(
+      await prisma.refundEvidenceUpload.count({ where: { customerId: quotaCustomer.id } }),
+    ).toBe(2);
+
+    await expect(
+      limitedService.uploadEvidenceImage(
+        customerId,
+        pngBuffer('quota-other-customer').toString('base64'),
+        new Date(start.getTime() + 2000),
+      ),
+    ).resolves.toMatchObject({ objectKey: expect.stringMatching(/^refunds\//) });
+
+    await limitedService.uploadEvidenceImage(
+      quotaCustomer.id,
+      pngBuffer('quota-three').toString('base64'),
+      new Date(start.getTime() + 61_000),
+    );
+    await expect(
+      limitedService.uploadEvidenceImage(
+        quotaCustomer.id,
+        pngBuffer('quota-daily').toString('base64'),
+        new Date(start.getTime() + 122_000),
+      ),
+    ).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      httpStatus: 429,
+      message: expect.stringContaining('今日'),
+    });
+    expect(
+      await prisma.refundEvidenceUpload.count({ where: { customerId: quotaCustomer.id } }),
+    ).toBe(3);
   });
 });
 

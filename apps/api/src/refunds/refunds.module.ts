@@ -9,7 +9,7 @@ import {
   OrderRefundsController,
   RefundsController,
 } from './refunds.controller';
-import { RefundService } from './refunds.service';
+import { RefundService, DEFAULT_REFUND_EVIDENCE_UPLOAD_QUOTA, REFUND_EVIDENCE_UPLOAD_QUOTA } from './refunds.service';
 import { WeighingService } from './weighing.service';
 
 @Module({
@@ -21,7 +21,15 @@ import { WeighingService } from './weighing.service';
     AdminWeighingController,
     AdminSupplementsController,
   ],
-  providers: [WechatPayService, RefundService, WeighingService],
+  providers: [
+    WechatPayService,
+    RefundService,
+    {
+      provide: REFUND_EVIDENCE_UPLOAD_QUOTA,
+      useValue: DEFAULT_REFUND_EVIDENCE_UPLOAD_QUOTA,
+    },
+    WeighingService,
+  ],
   exports: [RefundService, WeighingService],
 })
 export class RefundsModule {}

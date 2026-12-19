@@ -55,9 +55,10 @@ export class RefundsController {
   @Post('evidence-images')
   @UseGuards(CustomerAuthGuard)
   uploadEvidenceImage(
+    @CurrentCustomer() customerId: string,
     @Body(new ZodValidationPipe(uploadRefundEvidenceSchema)) body: UploadRefundEvidenceDto,
   ): ReturnType<RefundService['uploadEvidenceImage']> {
-    return this.refundService.uploadEvidenceImage(body.data);
+    return this.refundService.uploadEvidenceImage(customerId, body.data);
   }
 
   @Get('mine')

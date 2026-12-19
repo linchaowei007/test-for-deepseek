@@ -260,6 +260,12 @@ export class OrdersService {
       if (!current) {
         throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
       }
+      if (current.status === PrismaOrderStatus.COMPLETED) {
+        return tx.order.findUniqueOrThrow({
+          where: { id: current.id },
+          include: orderDetailInclude,
+        });
+      }
       if (current.status !== PrismaOrderStatus.DELIVERING) {
         throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '仅配送中的订单可确认收货', 409);
       }
