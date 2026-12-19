@@ -39,4 +39,12 @@ export class OrdersController {
   ): ReturnType<OrdersService['cancelOrder']> {
     return this.ordersService.cancelOrder(customerId, orderId);
   }
+
+  @Post(':orderId/confirm-receipt')
+  confirmReceipt(
+    @CurrentCustomer() customerId: string,
+    @Param('orderId') orderId: string,
+  ): ReturnType<OrdersService['confirmReceipt']> {
+    return this.ordersService.confirmReceipt(customerId, orderId);
+  }
 }

@@ -52,6 +52,7 @@ class MemoryStorageDriver implements StorageDriver {
 const prisma = new PrismaClient();
 const tempDirs: string[] = [];
 const orderIds: string[] = [];
+const refundOrderIds: string[] = [];
 let storeId = '';
 let customerId = '';
 let productId = '';
@@ -132,6 +133,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (refundOrderIds.length > 0) {
+    await prisma.refundEvidenceImage.deleteMany({
+      where: { refundOrderId: { in: refundOrderIds } },
+    });
+    await prisma.refundOrder.deleteMany({ where: { id: { in: refundOrderIds } } });
+  }
   if (orderIds.length > 0) {
     await prisma.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
@@ -278,13 +285,14 @@ describe('cleanupOrphanUploads', () => {
     const youngOrphan = `products/${suffix}-young-orphan.png`;
     const productRef = `products/${suffix}-product-ref.png`;
     const orderRef = `products/${suffix}-order-ref.png`;
+    const refundRef = `refunds/${suffix}-refund-evidence.png`;
     const unsafeFile = `products/${suffix}-notes.txt`;
-    for (const key of [oldOrphan, youngOrphan, productRef, orderRef, unsafeFile]) {
+    for (const key of [oldOrphan, youngOrphan, productRef, orderRef, refundRef, unsafeFile]) {
       await driver.put(key, pngBuffer(key), 'image/png');
     }
     const now = new Date();
     const oldDate = new Date(now.getTime() - 2 * 60 * 60 * 1000);
-    for (const key of [oldOrphan, productRef, orderRef, unsafeFile]) {
+    for (const key of [oldOrphan, productRef, orderRef, refundRef, unsafeFile]) {
       const filePath = join(baseDir, ...key.split('/'));
       await utimes(filePath, oldDate, oldDate);
     }
@@ -292,6 +300,19 @@ describe('cleanupOrphanUploads', () => {
       data: { productId, objectKey: productRef, sortOrder: 2 },
     });
     const orderId = await createOrderWithSnapshots([driver.getPublicUrl(orderRef), null, null]);
+    const refund = await prisma.refundOrder.create({
+      data: {
+        refundNo: `RF-MAINT-${suffix}`,
+        orderId,
+        customerId,
+        type: 'AFTER_SALE',
+        status: 'PENDING',
+        amountCents: 100,
+        fromStatus: 'PAID',
+        evidenceImages: { create: { objectKey: refundRef, sortOrder: 0 } },
+      },
+    });
+    refundOrderIds.push(refund.id);
 
     const dryRun = await cleanupOrphanUploads({
       prisma,
@@ -302,9 +323,9 @@ describe('cleanupOrphanUploads', () => {
     });
     expect(dryRun).toMatchObject({
       dryRun: true,
-      scanned: 5,
+      scanned: 6,
       deleted: [oldOrphan],
-      skippedReferenced: [orderRef, productRef],
+      skippedReferenced: [orderRef, productRef, refundRef],
       skippedYoung: [youngOrphan],
       skippedUnsafe: [unsafeFile],
     });
@@ -318,9 +339,9 @@ describe('cleanupOrphanUploads', () => {
     });
     expect(cleaned).toMatchObject({
       dryRun: false,
-      scanned: 5,
+      scanned: 6,
       deleted: [oldOrphan],
-      skippedReferenced: [orderRef, productRef],
+      skippedReferenced: [orderRef, productRef, refundRef],
       skippedYoung: [youngOrphan],
       skippedUnsafe: [unsafeFile],
     });
@@ -328,6 +349,7 @@ describe('cleanupOrphanUploads', () => {
     expect(await driver.exists(youngOrphan)).toBe(true);
     expect(await driver.exists(productRef)).toBe(true);
     expect(await driver.exists(orderRef)).toBe(true);
+    expect(await driver.exists(refundRef)).toBe(true);
     expect((await stat(join(baseDir, ...unsafeFile.split('/')))).isFile()).toBe(true);
     expect(orderId).toBeTruthy();
   });

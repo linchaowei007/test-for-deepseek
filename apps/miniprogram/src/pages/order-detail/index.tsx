@@ -1,10 +1,17 @@
 import { Image, Input, Text, View } from '@tarojs/components';
 import Taro, { useLoad, useRouter } from '@tarojs/taro';
 import { useEffect, useState } from 'react';
-import { formatPrice } from '@supermarket/shared';
+import { MAX_REFUND_EVIDENCE_IMAGES, formatPrice } from '@supermarket/shared';
 import { getErrorMessage, resolveAssetUrl } from '../../api/http';
-import { cancelOrder, getOrder, mockPay, requestOrderRefund } from '../../api/shop';
-import type { OrderDetail } from '../../api/types';
+import {
+  cancelOrder,
+  confirmOrderReceipt,
+  getOrder,
+  mockPay,
+  requestOrderRefund,
+  uploadRefundEvidenceImage,
+} from '../../api/shop';
+import type { OrderDetail, RefundEvidenceImage } from '../../api/types';
 import {
   centsToYuanInput,
   formatCountdown,
@@ -27,6 +34,30 @@ const REFUND_STATUS_LABELS: Record<string, string> = {
   FAILED: '退款失败',
 };
 
+const MAX_EVIDENCE_IMAGE_BYTES = 2 * 1024 * 1024;
+
+interface UploadedEvidenceImage {
+  objectKey: string;
+  url: string;
+}
+
+function readFileAsBase64(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    Taro.getFileSystemManager().readFile({
+      filePath,
+      encoding: 'base64',
+      success: (result) => {
+        if (typeof result.data === 'string' && result.data.length > 0) {
+          resolve(result.data);
+        } else {
+          reject(new Error('读取图片失败'));
+        }
+      },
+      fail: () => reject(new Error('读取图片失败')),
+    });
+  });
+}
+
 function refundRemainingCents(order: OrderDetail): number {
   const paid = order.totalCents - order.discountCents;
   const committed = order.refundOrders
@@ -45,6 +76,8 @@ export default function OrderDetailPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [refundAmountYuan, setRefundAmountYuan] = useState('');
   const [refundReason, setRefundReason] = useState('');
+  const [evidenceImages, setEvidenceImages] = useState<UploadedEvidenceImage[]>([]);
+  const [uploadingEvidence, setUploadingEvidence] = useState(false);
 
   function applyLoadedOrder(next: OrderDetail): void {
     setOrder(next);
@@ -146,8 +179,98 @@ export default function OrderDetailPage() {
     }
   }
 
-  async function applyAfterSale(): Promise<void> {
+  async function confirmReceipt(): Promise<void> {
     if (!order || acting) {
+      return;
+    }
+    const modal = await Taro.showModal({
+      title: '确认收货',
+      content: '确认已收到商品吗？确认后订单将完成，如有问题可继续申请售后。',
+      confirmText: '确认收货',
+      cancelText: '再等等',
+    });
+    if (!modal.confirm) {
+      return;
+    }
+    setActing(true);
+    try {
+      await confirmOrderReceipt(order.id);
+      await Taro.showToast({ title: '已确认收货', icon: 'success' });
+      await load();
+    } catch (err) {
+      void Taro.showToast({ title: getErrorMessage(err, '确认收货失败'), icon: 'none' });
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function chooseEvidenceImages(): Promise<void> {
+    if (!order || uploadingEvidence) {
+      return;
+    }
+    const remaining = MAX_REFUND_EVIDENCE_IMAGES - evidenceImages.length;
+    if (remaining <= 0) {
+      void Taro.showToast({
+        title: `最多上传 ${MAX_REFUND_EVIDENCE_IMAGES} 张凭证图片`,
+        icon: 'none',
+      });
+      return;
+    }
+
+    let selected: Taro.chooseMedia.SuccessCallbackResult;
+    try {
+      selected = await Taro.chooseMedia({
+        count: remaining,
+        mediaType: ['image'],
+        sourceType: ['album', 'camera'],
+        sizeType: ['compressed'],
+      });
+    } catch {
+      return;
+    }
+    const files = selected.tempFiles ?? [];
+    if (files.length === 0) {
+      return;
+    }
+
+    setUploadingEvidence(true);
+    try {
+      const uploaded: UploadedEvidenceImage[] = [];
+      for (const file of files) {
+        if (file.size && file.size > MAX_EVIDENCE_IMAGE_BYTES) {
+          void Taro.showToast({ title: '单张图片不能超过 2MB', icon: 'none' });
+          continue;
+        }
+        const base64 = await readFileAsBase64(file.tempFilePath);
+        const result = await uploadRefundEvidenceImage(base64);
+        uploaded.push({ objectKey: result.objectKey, url: result.url });
+      }
+      if (uploaded.length > 0) {
+        setEvidenceImages((previous) =>
+          [...previous, ...uploaded].slice(0, MAX_REFUND_EVIDENCE_IMAGES),
+        );
+      }
+    } catch (err) {
+      void Taro.showToast({ title: getErrorMessage(err, '上传凭证失败'), icon: 'none' });
+    } finally {
+      setUploadingEvidence(false);
+    }
+  }
+
+  function removeEvidenceImage(objectKey: string): void {
+    setEvidenceImages((previous) => previous.filter((image) => image.objectKey !== objectKey));
+  }
+
+  function previewImages(images: Array<{ url: string }>, currentUrl: string): void {
+    const urls = images.map((image) => resolveAssetUrl(image.url));
+    void Taro.previewImage({
+      urls,
+      current: resolveAssetUrl(currentUrl),
+    });
+  }
+
+  async function applyAfterSale(): Promise<void> {
+    if (!order || acting || uploadingEvidence) {
       return;
     }
     const amountCents = parseYuanToCents(refundAmountYuan);
@@ -172,7 +295,11 @@ export default function OrderDetailPage() {
       await requestOrderRefund(order.id, {
         amountCents,
         reason: refundReason.trim(),
+        ...(evidenceImages.length > 0
+          ? { evidenceObjectKeys: evidenceImages.map((image) => image.objectKey) }
+          : {}),
       });
+      setEvidenceImages([]);
       await Taro.showToast({ title: '申请已提交，等待审核', icon: 'success' });
       await load();
     } catch (err) {
@@ -254,6 +381,15 @@ export default function OrderDetailPage() {
                 >
                   <Text>取消订单</Text>
                 </View>
+              </View>
+            ) : null}
+            {order.status === 'DELIVERING' ? (
+              <View
+                className={`btn ${acting ? 'btn--disabled' : ''}`}
+                style={{ marginTop: '20rpx' }}
+                onClick={() => void confirmReceipt()}
+              >
+                <Text>{acting ? '处理中...' : '确认收货'}</Text>
               </View>
             ) : null}
           </View>
@@ -396,8 +532,42 @@ export default function OrderDetailPage() {
                       onInput={(event) => setRefundReason(event.detail.value)}
                     />
                   </View>
+                  <View className='refund-field'>
+                    <Text className='muted'>
+                      售后凭证（最多 {MAX_REFUND_EVIDENCE_IMAGES} 张，单张不超过 2MB）
+                    </Text>
+                    <View className='evidence-grid'>
+                      {evidenceImages.map((image) => (
+                        <View key={image.objectKey} className='evidence-item'>
+                          <View
+                            onClick={() => previewImages(evidenceImages, image.url)}
+                          >
+                            <Image
+                              className='evidence-thumb'
+                              src={resolveAssetUrl(image.url)}
+                              mode='aspectFill'
+                            />
+                          </View>
+                          <View
+                            className='evidence-remove'
+                            onClick={() => removeEvidenceImage(image.objectKey)}
+                          >
+                            <Text>×</Text>
+                          </View>
+                        </View>
+                      ))}
+                      {evidenceImages.length < MAX_REFUND_EVIDENCE_IMAGES ? (
+                        <View
+                          className={`evidence-add ${uploadingEvidence ? 'btn--disabled' : ''}`}
+                          onClick={() => void chooseEvidenceImages()}
+                        >
+                          <Text>{uploadingEvidence ? '上传中' : '+ 上传'}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  </View>
                   <View
-                    className={`btn ${acting ? 'btn--disabled' : ''}`}
+                    className={`btn ${acting || uploadingEvidence ? 'btn--disabled' : ''}`}
                     style={{ marginTop: '20rpx' }}
                     onClick={() => void applyAfterSale()}
                   >
@@ -446,6 +616,22 @@ export default function OrderDetailPage() {
                       {formatDateTime(refund.createdAt)}
                     </View>
                     {refund.reason ? <View className='muted'>{refund.reason}</View> : null}
+                    {refund.evidenceImages?.length > 0 ? (
+                      <View className='evidence-grid evidence-grid--compact'>
+                        {refund.evidenceImages.map((image: RefundEvidenceImage) => (
+                          <View
+                            key={image.id}
+                            onClick={() => previewImages(refund.evidenceImages, image.url)}
+                          >
+                            <Image
+                              className='evidence-thumb evidence-thumb--small'
+                              src={resolveAssetUrl(image.url)}
+                              mode='aspectFill'
+                            />
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                   <Text className={`refund-status refund-status--${refund.status.toLowerCase()}`}>
                     {REFUND_STATUS_LABELS[refund.status] ?? refund.status}

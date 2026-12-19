@@ -5,6 +5,7 @@ import type {
   AvailableCoupon,
   CreateOrderPayload,
   CustomerRefundPayload,
+  EvidenceImageUploadResult,
   MyCoupon,
   OrderDetail,
   OrderSummary,
@@ -82,6 +83,12 @@ export async function cancelOrder(orderId: string): Promise<OrderDetail> {
   });
 }
 
+export async function confirmOrderReceipt(orderId: string): Promise<OrderDetail> {
+  return request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/confirm-receipt`, {
+    method: 'POST',
+  });
+}
+
 export async function requestOrderRefund(
   orderId: string,
   payload: CustomerRefundPayload,
@@ -89,6 +96,15 @@ export async function requestOrderRefund(
   return request<RefundRecord>(`/orders/${encodeURIComponent(orderId)}/refunds`, {
     method: 'POST',
     data: payload,
+  });
+}
+
+export async function uploadRefundEvidenceImage(
+  data: string,
+): Promise<EvidenceImageUploadResult> {
+  return request<EvidenceImageUploadResult>('/refunds/evidence-images', {
+    method: 'POST',
+    data: { data },
   });
 }
 

@@ -74,7 +74,13 @@ beforeAll(async () => {
   storageService = new StorageService(new LocalStorageDriver(uploadDir));
   catalogService = new CatalogService(prismaService, inventoryService, storageService);
   const pricingService = new PricingService(prismaService, couponService, storageService);
-  ordersService = new OrdersService(prismaService, pricingService, inventoryService, couponService);
+  ordersService = new OrdersService(
+    prismaService,
+    pricingService,
+    inventoryService,
+    couponService,
+    storageService,
+  );
 
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const store = await prisma.store.create({

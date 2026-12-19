@@ -18,3 +18,5 @@ export type RefundStatus = (typeof REFUND_STATUSES)[number];
 export const SUPPLEMENT_STATUSES = ['PENDING_PAYMENT', 'PAID'] as const;
 
 export type SupplementStatus = (typeof SUPPLEMENT_STATUSES)[number];
+
+export const MAX_REFUND_EVIDENCE_IMAGES = 6;

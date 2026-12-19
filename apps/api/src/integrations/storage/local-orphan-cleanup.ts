@@ -67,6 +67,14 @@ export async function cleanupOrphanUploads(
       referenced.add(image.objectKey);
     }
 
+    const refundEvidenceImages = await prisma.refundEvidenceImage.findMany({
+      where: { objectKey: { in: candidates } },
+      select: { objectKey: true },
+    });
+    for (const image of refundEvidenceImages) {
+      referenced.add(image.objectKey);
+    }
+
     const urlToKey = new Map(candidates.map((key) => [driver.getPublicUrl(key), key]));
     const orderItems = await prisma.orderItem.findMany({
       where: { productImageUrl: { in: [...urlToKey.keys()] } },

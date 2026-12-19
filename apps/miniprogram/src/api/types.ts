@@ -107,6 +107,13 @@ export interface PaymentRecord {
   createdAt: string;
 }
 
+export interface RefundEvidenceImage {
+  id: string;
+  objectKey: string;
+  url: string;
+  sortOrder: number;
+}
+
 export interface RefundRecord {
   id: string;
   refundNo: string;
@@ -119,9 +126,17 @@ export interface RefundRecord {
   reason: string | null;
   fromStatus: OrderStatus;
   providerRefundNo: string | null;
+  evidenceImages: RefundEvidenceImage[];
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;
+}
+
+export interface EvidenceImageUploadResult {
+  objectKey: string;
+  url: string;
+  contentType: string;
+  size: number;
 }
 
 export interface SupplementCharge {
@@ -227,6 +242,7 @@ export interface CustomerRefundPayload {
   cancelAndRefund?: boolean;
   amountCents?: number;
   reason?: string;
+  evidenceObjectKeys?: string[];
 }
 
 export interface AvailableCoupon {

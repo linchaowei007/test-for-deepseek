@@ -168,6 +168,13 @@ export interface OrderPayment {
   createdAt: string;
 }
 
+export interface RefundEvidenceImage {
+  id: string;
+  objectKey: string;
+  url: string;
+  sortOrder: number;
+}
+
 export interface RefundRecord {
   id: string;
   refundNo: string;
@@ -180,6 +187,7 @@ export interface RefundRecord {
   reason: string | null;
   fromStatus: string;
   providerRefundNo: string | null;
+  evidenceImages: RefundEvidenceImage[];
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;
@@ -414,6 +422,11 @@ export const adminApi = {
   listRefunds(status?: RefundStatus): Promise<AdminRefund[]> {
     const query = status ? `?status=${encodeURIComponent(status)}` : '';
     return request<AdminRefund[]>(`/admin/refunds${query}`).then((res) => res.data);
+  },
+  getRefund(refundId: string): Promise<AdminRefund> {
+    return request<AdminRefund>(`/admin/refunds/${encodeURIComponent(refundId)}`).then(
+      (res) => res.data,
+    );
   },
   createRefund(payload: {
     orderId: string;

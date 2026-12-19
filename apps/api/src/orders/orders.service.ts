@@ -5,8 +5,14 @@ import { formatFullAddress } from '../addresses/address.util';
 import { normalizeItems } from '../cart/pricing';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
+import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  refundEvidenceOrderBy,
+  withRefundEvidenceImageUrls,
+  type RefundEvidenceImageView,
+} from '../refunds/refund-view';
 import { isWithinDeliveryRange } from '../stores/delivery';
 import { generateOrderNo } from './order-no';
 import { OrderStateMachine } from './order-state-machine';
@@ -23,11 +29,21 @@ const orderDetailInclude = {
   items: { orderBy: { createdAt: 'asc' as const } },
   statusLogs: { orderBy: { createdAt: 'asc' as const } },
   payments: { orderBy: { createdAt: 'asc' as const } },
-  refundOrders: { orderBy: { createdAt: 'asc' as const } },
+  refundOrders: {
+    orderBy: { createdAt: 'asc' as const },
+    include: { evidenceImages: { orderBy: refundEvidenceOrderBy } },
+  },
   supplements: { orderBy: { createdAt: 'asc' as const } },
 } satisfies Prisma.OrderInclude;
 
 type OrderDetail = Prisma.OrderGetPayload<{ include: typeof orderDetailInclude }>;
+type OrderDetailRefund = OrderDetail['refundOrders'][number];
+
+export type OrderDetailView = Omit<OrderDetail, 'refundOrders'> & {
+  refundOrders: Array<
+    Omit<OrderDetailRefund, 'evidenceImages'> & { evidenceImages: RefundEvidenceImageView[] }
+  >;
+};
 
 interface CancellableOrder {
   id: string;
@@ -44,20 +60,32 @@ export class OrdersService {
     private readonly pricingService: PricingService,
     private readonly inventoryService: InventoryService,
     private readonly couponService: CouponService,
+    private readonly storageService: StorageService,
   ) {}
+
+  private withEvidenceImageUrls(order: OrderDetail): OrderDetailView {
+    return {
+      ...order,
+      refundOrders: order.refundOrders.map((refund) =>
+        withRefundEvidenceImageUrls(refund, (objectKey) =>
+          this.storageService.getPublicUrl(objectKey),
+        ),
+      ),
+    };
+  }
 
   async createOrder(
     customerId: string,
     idempotencyKey: string,
     input: CreateOrderDto,
-  ): Promise<OrderDetail> {
+  ): Promise<OrderDetailView> {
     const existingOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
     if (existingOrder) {
-      return existingOrder;
+      return this.withEvidenceImageUrls(existingOrder);
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const order = await this.prisma.$transaction(async (tx) => {
         const store = await tx.store.findFirst({
           where: { id: input.storeId, deletedAt: null },
         });
@@ -149,11 +177,12 @@ export class OrdersService {
 
         return order;
       });
+      return this.withEvidenceImageUrls(order);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const duplicatedOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
         if (duplicatedOrder) {
-          return duplicatedOrder;
+          return this.withEvidenceImageUrls(duplicatedOrder);
         }
       }
       throw error;
@@ -183,7 +212,7 @@ export class OrdersService {
     });
   }
 
-  async getOrder(customerId: string, orderId: string): Promise<OrderDetail> {
+  async getOrder(customerId: string, orderId: string): Promise<OrderDetailView> {
     const order = await this.prisma.order.findFirst({
       where: { id: orderId, customerId, deletedAt: null },
       include: orderDetailInclude,
@@ -191,11 +220,11 @@ export class OrdersService {
     if (!order) {
       throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
     }
-    return order;
+    return this.withEvidenceImageUrls(order);
   }
 
-  async cancelOrder(customerId: string, orderId: string): Promise<OrderDetail> {
-    return this.prisma.$transaction(async (tx) => {
+  async cancelOrder(customerId: string, orderId: string): Promise<OrderDetailView> {
+    const order = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId, customerId, deletedAt: null },
         include: { items: true },
@@ -219,10 +248,57 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
+    return this.withEvidenceImageUrls(order);
   }
 
-  async expireOrder(orderId: string, now: Date = new Date()): Promise<OrderDetail | null> {
-    return this.prisma.$transaction(async (tx) => {
+  async confirmReceipt(customerId: string, orderId: string): Promise<OrderDetailView> {
+    const order = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+      const current = await tx.order.findFirst({
+        where: { id: orderId, customerId, deletedAt: null },
+      });
+      if (!current) {
+        throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+      }
+      if (current.status !== PrismaOrderStatus.DELIVERING) {
+        throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '仅配送中的订单可确认收货', 409);
+      }
+      OrderStateMachine.assertTransition(current.status, PrismaOrderStatus.COMPLETED);
+
+      const pendingRefundCount = await tx.refundOrder.count({
+        where: { orderId: current.id, status: 'PENDING' },
+      });
+      if (pendingRefundCount > 0) {
+        throw new AppError(ErrorCode.CONFLICT, '订单存在待处理退款，暂不能确认收货', 409);
+      }
+
+      const updated = await tx.order.updateMany({
+        where: { id: current.id, status: PrismaOrderStatus.DELIVERING },
+        data: { status: PrismaOrderStatus.COMPLETED },
+      });
+      if (updated.count !== 1) {
+        throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
+      }
+
+      await tx.orderStatusLog.create({
+        data: {
+          orderId: current.id,
+          fromStatus: PrismaOrderStatus.DELIVERING,
+          toStatus: PrismaOrderStatus.COMPLETED,
+          remark: '用户确认收货',
+        },
+      });
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: current.id },
+        include: orderDetailInclude,
+      });
+    });
+    return this.withEvidenceImageUrls(order);
+  }
+
+  async expireOrder(orderId: string, now: Date = new Date()): Promise<OrderDetailView | null> {
+    const order = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId, deletedAt: null },
         include: { items: true },
@@ -250,6 +326,7 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
+    return order ? this.withEvidenceImageUrls(order) : null;
   }
 
   private async cancelInTransaction(
@@ -314,7 +391,7 @@ export class OrdersService {
     });
   }
 
-  async getOrderForAdmin(orderId: string): Promise<OrderDetail> {
+  async getOrderForAdmin(orderId: string): Promise<OrderDetailView> {
     const order = await this.prisma.order.findFirst({
       where: { id: orderId, deletedAt: null },
       include: orderDetailInclude,
@@ -322,15 +399,15 @@ export class OrdersService {
     if (!order) {
       throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
     }
-    return order;
+    return this.withEvidenceImageUrls(order);
   }
 
   async transitionOrderForAdmin(
     orderId: string,
     toStatus: 'PICKING' | 'DELIVERING' | 'COMPLETED',
-  ): Promise<OrderDetail> {
+  ): Promise<OrderDetailView> {
     const targetStatus = toStatus as PrismaOrderStatus;
-    return this.prisma.$transaction(async (tx) => {
+    const order = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId, deletedAt: null },
       });
@@ -397,6 +474,7 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
+    return this.withEvidenceImageUrls(order);
   }
 
   private async resolveOrderAddress(

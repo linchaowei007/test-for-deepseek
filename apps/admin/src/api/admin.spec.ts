@@ -60,3 +60,51 @@ describe('adminApi.discardImages', () => {
     );
   });
 });
+
+describe('adminApi.getRefund', () => {
+  it('loads refund detail with evidence image urls', async () => {
+    const refund = {
+      id: 'refund-1',
+      refundNo: 'RF1',
+      orderId: 'order-1',
+      orderItemId: null,
+      customerId: 'customer-1',
+      type: 'AFTER_SALE',
+      status: 'PENDING',
+      amountCents: 100,
+      reason: '破损',
+      fromStatus: 'DELIVERING',
+      providerRefundNo: null,
+      evidenceImages: [
+        { id: 'img-1', objectKey: 'refunds/a.png', url: '/api/v1/uploads/refunds/a.png', sortOrder: 0 },
+      ],
+      createdAt: '2026-12-19T00:00:00.000Z',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      processedAt: null,
+      order: {
+        id: 'order-1',
+        orderNo: 'ORDER1',
+        status: 'DELIVERING',
+        totalCents: 200,
+        discountCents: 0,
+        customerId: 'customer-1',
+        receiverName: '张三',
+      },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ code: 'OK', message: 'ok', data: refund }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await adminApi.getRefund('refund-1');
+
+    expect(result.evidenceImages[0]?.url).toBe('/api/v1/uploads/refunds/a.png');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/refunds/refund-1',
+      expect.objectContaining({ headers: expect.objectContaining({ 'Content-Type': 'application/json' }) }),
+    );
+  });
+});

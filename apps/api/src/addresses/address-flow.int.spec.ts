@@ -24,16 +24,14 @@ const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
-const pricingService = new PricingService(
-  prismaService,
-  couponService,
-  new StorageService(new LocalStorageDriver()),
-);
+const storageService = new StorageService(new LocalStorageDriver());
+const pricingService = new PricingService(prismaService, couponService, storageService);
 const ordersService = new OrdersService(
   prismaService,
   pricingService,
   inventoryService,
   couponService,
+  storageService,
 );
 const addressesService = new AddressesService(prismaService);
 

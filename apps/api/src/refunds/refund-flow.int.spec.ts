@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   OrderStatus,
   PricingMode,
@@ -32,26 +34,14 @@ const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
-const pricingService = new PricingService(
-  prismaService,
-  couponService,
-  new StorageService(new LocalStorageDriver()),
-);
-const ordersService = new OrdersService(
-  prismaService,
-  pricingService,
-  inventoryService,
-  couponService,
-);
+let uploadDir = '';
+let storageService: StorageService;
+let pricingService: PricingService;
+let ordersService: OrdersService;
 const wechatPayService = new WechatPayService();
-const refundService = new RefundService(prismaService, wechatPayService);
-const weighingService = new WeighingService(prismaService, refundService, wechatPayService);
-const paymentsService = new PaymentsService(
-  prismaService,
-  wechatPayService,
-  couponService,
-  refundService,
-);
+let refundService: RefundService;
+let weighingService: WeighingService;
+let paymentsService: PaymentsService;
 
 let storeId = '';
 let pieceProductId = '';
@@ -74,6 +64,25 @@ const address = {
 beforeAll(async () => {
   previousMockFlag = process.env.WECHAT_PAY_MOCK;
   process.env.WECHAT_PAY_MOCK = 'true';
+
+  uploadDir = await mkdtemp(join(tmpdir(), 'supermarket-refund-evidence-'));
+  storageService = new StorageService(new LocalStorageDriver(uploadDir));
+  pricingService = new PricingService(prismaService, couponService, storageService);
+  ordersService = new OrdersService(
+    prismaService,
+    pricingService,
+    inventoryService,
+    couponService,
+    storageService,
+  );
+  refundService = new RefundService(prismaService, wechatPayService, storageService);
+  weighingService = new WeighingService(prismaService, refundService, wechatPayService);
+  paymentsService = new PaymentsService(
+    prismaService,
+    wechatPayService,
+    couponService,
+    refundService,
+  );
 
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const store = await prisma.store.create({
@@ -130,6 +139,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (orderIds.length > 0) {
+    const refunds = await prisma.refundOrder.findMany({
+      where: { orderId: { in: orderIds } },
+      select: { id: true },
+    });
+    if (refunds.length > 0) {
+      await prisma.refundEvidenceImage.deleteMany({
+        where: { refundOrderId: { in: refunds.map((refund) => refund.id) } },
+      });
+    }
     await prisma.supplementCharge.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.refundOrder.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.payment.deleteMany({ where: { orderId: { in: orderIds } } });
@@ -168,6 +186,9 @@ afterAll(async () => {
     process.env.WECHAT_PAY_MOCK = previousMockFlag;
   }
   await prisma.$disconnect();
+  if (uploadDir) {
+    await rm(uploadDir, { recursive: true, force: true });
+  }
 });
 
 let keySeq = 0;
@@ -620,6 +641,99 @@ describe('Refund flow (integration)', () => {
     expect(replay).toMatchObject({ idempotent: true, status: OrderStatus.CANCELLED });
     expect(await prisma.refundOrder.count({ where: { orderId: order.id } })).toBe(1);
     expect(await prisma.payment.count({ where: { orderId: order.id } })).toBe(1);
+  });
+});
+
+describe('Refund evidence images (integration)', () => {
+  function pngBuffer(label: string): Buffer {
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(label),
+    ]);
+  }
+
+  it('uploads evidence through storage and returns image urls on refund views', async () => {
+    const first = await refundService.uploadEvidenceImage(pngBuffer('evidence-one').toString('base64'));
+    const second = await refundService.uploadEvidenceImage(pngBuffer('evidence-two').toString('base64'));
+    expect(first.objectKey).toMatch(/^refunds\/[0-9a-f-]+\.png$/);
+    expect(first.contentType).toBe('image/png');
+    expect(first.url).toBe(`/api/v1/uploads/${first.objectKey}`);
+    await expect(storageService.exists(first.objectKey)).resolves.toBe(true);
+
+    const order = await createPieceOrder(2);
+    await payOrder(order.id);
+    const refund = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '商品破损',
+      evidenceObjectKeys: [second.objectKey, first.objectKey],
+    });
+    expect(refund.status).toBe(RefundStatus.PENDING);
+    expect(refund.evidenceImages).toEqual([
+      { id: expect.any(String), objectKey: second.objectKey, url: second.url, sortOrder: 0 },
+      { id: expect.any(String), objectKey: first.objectKey, url: first.url, sortOrder: 1 },
+    ]);
+
+    const customerRefunds = await refundService.listCustomerRefunds(customerId);
+    const customerRefund = customerRefunds.find((item) => item.id === refund.id);
+    expect(customerRefund?.evidenceImages.map((image) => image.url)).toEqual([
+      second.url,
+      first.url,
+    ]);
+
+    const adminRefunds = await refundService.listAdminRefunds(RefundStatus.PENDING);
+    const adminRefund = adminRefunds.find((item) => item.id === refund.id);
+    expect(adminRefund?.evidenceImages.map((image) => image.url)).toEqual([
+      second.url,
+      first.url,
+    ]);
+
+    const adminDetail = await refundService.getAdminRefund(refund.id);
+    expect(adminDetail.evidenceImages.map((image) => image.url)).toEqual([
+      second.url,
+      first.url,
+    ]);
+
+    const orderDetail = await ordersService.getOrder(customerId, order.id);
+    const orderRefund = orderDetail.refundOrders.find((item) => item.id === refund.id);
+    expect(orderRefund?.evidenceImages.map((image) => image.url)).toEqual([
+      second.url,
+      first.url,
+    ]);
+  });
+
+  it('rejects non-image uploads and invalid evidence object keys', async () => {
+    await expect(
+      refundService.uploadEvidenceImage(Buffer.from('not-an-image').toString('base64')),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+
+    const order = await createPieceOrder(2);
+    await payOrder(order.id);
+    const valid = await refundService.uploadEvidenceImage(pngBuffer('valid').toString('base64'));
+    await storageService.put('products/not-refund.png', pngBuffer('product'), 'image/png');
+    const tooManyKeys: string[] = [];
+    for (let index = 0; index < 7; index += 1) {
+      const key = `refunds/too-many-${index}.png`;
+      await storageService.put(key, pngBuffer(`many-${index}`), 'image/png');
+      tooManyKeys.push(key);
+    }
+
+    const invalidCases: string[][] = [
+      [valid.objectKey, valid.objectKey],
+      ['../secret.png'],
+      ['products/not-refund.png'],
+      ['refunds/missing.png'],
+      tooManyKeys,
+    ];
+    for (const evidenceObjectKeys of invalidCases) {
+      await expect(
+        refundService.requestCustomerRefund(customerId, order.id, {
+          amountCents: 100,
+          reason: '非法凭证',
+          evidenceObjectKeys,
+        }),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    }
+    expect(await prisma.refundOrder.count({ where: { orderId: order.id } })).toBe(0);
   });
 });
 

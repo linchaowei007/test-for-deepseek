@@ -320,12 +320,27 @@ model RefundOrder {
   order     Order     @relation(fields: [orderId], references: [id])
   orderItem OrderItem? @relation(fields: [orderItemId], references: [id])
   customer  Customer  @relation(fields: [customerId], references: [id])
+  evidenceImages RefundEvidenceImage[]
 
   @@unique([orderItemId, type])
   @@index([orderId])
   @@index([customerId, createdAt])
   @@index([status, createdAt])
   @@map("refund_orders")
+}
+
+model RefundEvidenceImage {
+  id            String   @id @default(cuid())
+  refundOrderId String   @map("refund_order_id")
+  objectKey     String   @map("object_key")
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  refundOrder RefundOrder @relation(fields: [refundOrderId], references: [id])
+
+  @@unique([refundOrderId, objectKey])
+  @@index([refundOrderId, sortOrder])
+  @@map("refund_evidence_images")
 }
 
 model SupplementCharge {

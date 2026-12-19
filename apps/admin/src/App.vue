@@ -27,6 +27,7 @@ import {
   type AdminSku,
   type OrderItem,
   type OrderTransitionTarget,
+  type RefundEvidenceImage,
   type SaleStatus,
   type Store,
   type SupplementCharge,
@@ -728,6 +729,24 @@ async function refreshAfterRefundChange(orderId?: string): Promise<void> {
 }
 
 const refundActionId = ref('');
+const refundDetailVisible = ref(false);
+const loadingRefundDetail = ref(false);
+const refundDetail = ref<AdminRefund | null>(null);
+
+async function openRefundDetail(refund: AdminRefund): Promise<void> {
+  refundDetailVisible.value = true;
+  refundDetail.value = null;
+  loadingRefundDetail.value = true;
+  try {
+    refundDetail.value = await adminApi.getRefund(refund.id);
+  } catch (error) {
+    refundDetailVisible.value = false;
+    showError(error, '加载退款详情失败');
+  } finally {
+    loadingRefundDetail.value = false;
+  }
+}
+
 const createRefundDialogVisible = ref(false);
 const creatingRefund = ref(false);
 const createRefundForm = reactive({
@@ -883,6 +902,8 @@ function resetDashboard(): void {
   createCouponDialogVisible.value = false;
   issueDialogVisible.value = false;
   createRefundDialogVisible.value = false;
+  refundDetailVisible.value = false;
+  refundDetail.value = null;
   changePasswordDialogVisible.value = false;
   createAccountDialogVisible.value = false;
   resetPasswordDialogVisible.value = false;
@@ -1386,6 +1407,26 @@ onBeforeUnmount(() => {
               <el-table-column label="原因" min-width="180">
                 <template #default="{ row }">{{ row.reason || '-' }}</template>
               </el-table-column>
+              <el-table-column label="凭证" width="150">
+                <template #default="{ row }">
+                  <div v-if="row.evidenceImages?.length" class="evidence-list">
+                    <el-image
+                      v-for="image in row.evidenceImages"
+                      :key="image.id"
+                      class="evidence-thumb"
+                      :src="resolveAssetUrl(image.url)"
+                      :preview-src-list="
+                        row.evidenceImages.map((item: RefundEvidenceImage) =>
+                          resolveAssetUrl(item.url),
+                        )
+                      "
+                      preview-teleported
+                      fit="cover"
+                    />
+                  </div>
+                  <span v-else class="muted">-</span>
+                </template>
+              </el-table-column>
               <el-table-column label="状态" width="110">
                 <template #default="{ row }">
                   <el-tag :type="refundStatusTagType(row.status)">
@@ -1399,8 +1440,9 @@ onBeforeUnmount(() => {
               <el-table-column label="处理时间" width="190">
                 <template #default="{ row }">{{ formatDateTime(row.processedAt) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="170" fixed="right">
+              <el-table-column label="操作" width="240" fixed="right">
                 <template #default="{ row }">
+                  <el-button link type="primary" @click="openRefundDetail(row)">详情</el-button>
                   <template v-if="row.status === 'PENDING'">
                     <el-button
                       link
@@ -1733,6 +1775,60 @@ onBeforeUnmount(() => {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="refundDetailVisible" title="退款详情" width="620px">
+      <div v-loading="loadingRefundDetail">
+        <template v-if="refundDetail">
+          <el-descriptions :column="2" border>
+            <el-descriptions-item label="退款单号">{{ refundDetail.refundNo }}</el-descriptions-item>
+            <el-descriptions-item label="订单号">{{ refundDetail.order.orderNo }}</el-descriptions-item>
+            <el-descriptions-item label="类型">
+              {{ refundTypeLabel(refundDetail.type) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag :type="refundStatusTagType(refundDetail.status)">
+                {{ refundStatusLabel(refundDetail.status) }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="退款金额">
+              {{ formatPrice(refundDetail.amountCents) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="订单状态">
+              {{ statusLabel(refundDetail.order.status) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="申请时间">
+              {{ formatDateTime(refundDetail.createdAt) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="处理时间">
+              {{ formatDateTime(refundDetail.processedAt) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="原因" :span="2">
+              {{ refundDetail.reason || '-' }}
+            </el-descriptions-item>
+          </el-descriptions>
+          <h4 class="section-title">售后凭证</h4>
+          <div v-if="refundDetail.evidenceImages?.length" class="evidence-list evidence-list--large">
+            <el-image
+              v-for="image in refundDetail.evidenceImages"
+              :key="image.id"
+              class="evidence-thumb evidence-thumb--large"
+              :src="resolveAssetUrl(image.url)"
+              :preview-src-list="
+                refundDetail.evidenceImages.map((item: RefundEvidenceImage) =>
+                  resolveAssetUrl(item.url),
+                )
+              "
+              preview-teleported
+              fit="cover"
+            />
+          </div>
+          <div v-else class="muted">未上传凭证图片</div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="refundDetailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="changePasswordDialogVisible" title="修改密码" width="440px">
       <el-form label-width="110px">
         <el-form-item label="当前密码" required>
@@ -2016,6 +2112,26 @@ onBeforeUnmount(() => {
               </template>
             </el-table-column>
             <el-table-column prop="reason" label="原因" min-width="150" />
+            <el-table-column label="凭证" width="150">
+              <template #default="{ row }">
+                <div v-if="row.evidenceImages?.length" class="evidence-list">
+                  <el-image
+                    v-for="image in row.evidenceImages"
+                    :key="image.id"
+                    class="evidence-thumb"
+                    :src="resolveAssetUrl(image.url)"
+                    :preview-src-list="
+                      row.evidenceImages.map((item: RefundEvidenceImage) =>
+                        resolveAssetUrl(item.url),
+                      )
+                    "
+                    preview-teleported
+                    fit="cover"
+                  />
+                </div>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
             <el-table-column label="时间" width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
             </el-table-column>
@@ -2160,6 +2276,29 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   margin-top: 4px;
+}
+
+.evidence-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.evidence-list--large {
+  gap: 12px;
+}
+
+.evidence-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.evidence-thumb--large {
+  width: 120px;
+  height: 120px;
+  border-radius: 8px;
 }
 
 .text-danger {

@@ -257,6 +257,10 @@
 
 需要顾客登录态，仅可查询自己的订单。
 
+### POST /api/v1/orders/:orderId/confirm-receipt
+
+需要顾客登录态，仅可确认自己的订单（他人订单返回 `404 NOT_FOUND`）。仅 `DELIVERING` 状态订单可确认收货：校验 `OrderStateMachine` 后条件更新为 `COMPLETED` 并写入 `order_status_log`（备注“用户确认收货”）。并发或重复确认仅有一次流转成功，后续请求不重复写状态日志并返回 `409 INVALID_ORDER_STATUS`；订单存在待处理退款单（`PENDING`）时返回 `409 CONFLICT`。响应 `data` 为订单详情。
+
 ### POST /api/v1/orders/:orderId/cancel
 
 需要顾客登录态。仅 `PENDING_PAYMENT` 订单可取消：状态机流转到 `CANCELLED`，写状态日志，调用 `InventoryService.release` 回补库存，并调用 `CouponService.releaseForOrder` 将订单锁定的优惠券从 `LOCKED` 释放回 `AVAILABLE`（清空 `lockedOrderId` / `lockedAt`）。
@@ -332,6 +336,16 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 
 需要顾客登录态，仅可操作自己的订单。
 
+#### POST /api/v1/refunds/evidence-images
+
+上传售后凭证图片。需要顾客登录态，请求体为 base64 JSON（不支持 multipart）：
+
+```json
+{ "data": "data:image/png;base64,..." }
+```
+
+服务端复用对象存储抽象，将图片保存到 `refunds/<uuid>.<ext>`；按文件头魔数校验仅支持 JPEG / PNG / WebP，单张不超过 2MB，其他类型或超限返回 `400 VALIDATION_ERROR`。响应 `data`：`{ objectKey, url, contentType, size }`。
+
 #### POST /api/v1/orders/:orderId/refunds
 
 申请退款或取消并退款。
@@ -342,7 +356,8 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 {
   "cancelAndRefund": true,
   "amountCents": 500,
-  "reason": "商品破损"
+  "reason": "商品破损",
+  "evidenceObjectKeys": ["refunds/xxxx.png"]
 }
 ```
 
@@ -352,12 +367,13 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 - `cancelAndRefund: true`：仅 `PAID`（已支付且未拣货）可直接退款，金额必须等于剩余可退金额（未传时默认全额），创建 `CUSTOMER_CANCEL` 退款单并立即退款；若订单已拣货返回 `INVALID_ORDER_STATUS`。
 - 普通售后申请：创建 `AFTER_SALE`、`PENDING` 状态的退款单，订单状态暂不变更，由管理端审核；`amountCents` 未传时默认剩余可退金额。
 - 金额上限：同一订单所有 `PENDING` + `SUCCESS` 退款单累计不得超过实付金额 `totalCents - discountCents`，超出返回 `400 REFUND_AMOUNT_EXCEEDED`。订单存在待处理退款申请时再次申请返回 `409 CONFLICT`。
+- 售后凭证 `evidenceObjectKeys` 最多 6 张、不可重复，每项必须以 `refunds/` 开头且指向已上传存在的对象，否则返回 `400 VALIDATION_ERROR`；凭证按数组顺序保存到 `refund_evidence_images`，退款单响应返回 `evidenceImages: [{ id, objectKey, url, sortOrder }]`。
 
 响应 `data` 为退款单（含 `refundNo`、`type`、`status`、`amountCents`、`providerRefundNo`、`orderStatus` 等）。
 
 #### GET /api/v1/refunds/mine
 
-返回当前顾客的退款单列表（含订单号与订单状态）。
+返回当前顾客的退款单列表（含订单号、订单状态及凭证图片 `evidenceImages`）。
 
 #### POST /api/v1/refunds/wechat/callback
 
@@ -460,7 +476,8 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | POST | `/api/v1/admin/orders/:orderId/transition` | 订单履约流转，请求体 `{ "toStatus": "PICKING" \| "DELIVERING" \| "COMPLETED" }` |
 | POST | `/api/v1/admin/orders/:orderId/items/:itemId/weight` | 拣货中录入称重商品实际重量，请求体 `{ "actualWeightGrams": 400 }`，返回预估/实际小计、差价、退差退款单或补差单 |
 | POST | `/api/v1/admin/supplements/:chargeId/mock-pay` | 本地 Mock 收取称重补差（`WECHAT_PAY_MOCK=true`），幂等返回补差单 |
-| GET | `/api/v1/admin/refunds?status=PENDING` | 退款单列表（`status` 可选 `PENDING` / `SUCCESS` / `FAILED`），含订单号与订单状态 |
+| GET | `/api/v1/admin/refunds?status=PENDING` | 退款单列表（`status` 可选 `PENDING` / `SUCCESS` / `FAILED`），含订单号、订单状态及凭证图片 `evidenceImages`（含 `url`） |
+| GET | `/api/v1/admin/refunds/:refundId` | 退款单详情（含订单摘要与凭证图片 `evidenceImages`），不存在返回 `404 NOT_FOUND` |
 | POST | `/api/v1/admin/refunds` | 管理端发起并立即处理退款：`{ orderId, amountCents, reason? }` |
 | POST | `/api/v1/admin/refunds/:refundId/approve` | 审核通过待处理退款单并调用退款（幂等） |
 | POST | `/api/v1/admin/refunds/:refundId/reject` | 驳回待处理退款单：`{ reason? }`，状态置为 `FAILED`；`LATE_PAYMENT` 自动退款不可驳回 |
@@ -473,9 +490,9 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 ## 商品图片与对象存储
 
 - 存储驱动由 `STORAGE_DRIVER` 选择，默认 `local`：文件保存在 `apps/api/var/uploads`（已加入 `.gitignore`），通过 `GET /api/v1/uploads/:folder/:filename` 只读访问，接口仅允许真实存在于上传目录内的图片对象并防路径穿越；设置 `STORAGE_DRIVER=cos` 及 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_BUCKET`、`COS_REGION`（可选 `COS_PUBLIC_BASE_URL`）后切换到腾讯云 COS。
-- 图片元数据保存在 `product_images`（`product_id`、`object_key`、`sort_order`）；商品列表/门店商品列表按 `sortOrder` 升序返回 `images`，`url` 为本地相对路径或 COS 完整 URL。
+- 图片元数据保存在 `product_images`（`product_id`、`object_key`、`sort_order`）；商品列表/门店商品列表按 `sortOrder` 升序返回 `images`，`url` 为本地相对路径或 COS 完整 URL。售后凭证图片以相同方式保存到 `refund_evidence_images`（`refund_order_id`、`object_key`、`sort_order`），退款接口返回 `url`；小程序申请售后时最多上传 6 张、单张不超过 2MB，管理端退款列表、订单详情退款记录和退款详情弹窗可查看缩略图并预览。`GET /api/v1/uploads/:folder/:filename` 同样只读提供 `refunds/` 下的凭证图片。
 - 管理端上传使用 base64 JSON（`POST /api/v1/admin/uploads/images`），服务端按文件头识别 JPEG/PNG/WebP，拒绝其他类型和超过 2MB 的文件；不引入 multipart 依赖。`imageObjectKeys` 最多 9 张、不可重复，必须以 `products/` 开头且指向已上传存在的对象；`DELETE /api/v1/admin/uploads/images` 同样只接受 `products/` 开头的键。
-- 管理后台取消新增/编辑商品弹窗或移除尚未保存的新上传图片时，会调用 `DELETE /api/v1/admin/uploads/images` 立即丢弃未被引用的对象；若对象已被商品或历史订单引用则保留并在 `retained` 返回。服务中断等原因遗留的孤儿文件可用 `pnpm --filter api storage:cleanup-orphans -- --dry-run` 预览、再用 `pnpm --filter api storage:cleanup-orphans` 清理：仅删除早于保留时长（默认 1440 分钟，可用 `--min-age-minutes=60` 或环境变量 `ORPHAN_UPLOAD_MIN_AGE_MINUTES` 覆盖）且未被 `product_images` 或历史订单快照引用的本地图片文件。
+- 管理后台取消新增/编辑商品弹窗或移除尚未保存的新上传图片时，会调用 `DELETE /api/v1/admin/uploads/images` 立即丢弃未被引用的对象；若对象已被商品或历史订单引用则保留并在 `retained` 返回。服务中断等原因遗留的孤儿文件可用 `pnpm --filter api storage:cleanup-orphans -- --dry-run` 预览、再用 `pnpm --filter api storage:cleanup-orphans` 清理：仅删除早于保留时长（默认 1440 分钟，可用 `--min-age-minutes=60` 或环境变量 `ORPHAN_UPLOAD_MIN_AGE_MINUTES` 覆盖）且未被 `product_images`、历史订单快照或 `refund_evidence_images` 引用的本地图片文件。
 - 商品图片更新在事务内先对商品行加 `SELECT ... FOR UPDATE` 锁并重新读取当前图片，再做删除/重建，并发更新会串行执行，避免唯一约束冲突；被移除图片的孤儿对象清理在事务提交后执行。
 - 下单时 `OrderItem.productImageUrl` 保存商品主图快照。商品移除或更换图片时，若对象仍被任一历史订单引用则保留对象文件，历史订单图片继续可访问；未被引用的对象文件会被清理。
 - 从本地存储切换到 COS：先配置 `STORAGE_DRIVER=cos` 及 `COS_*`（建议先备份数据库与 `STORAGE_LOCAL_DIR` 目录），执行 `pnpm --filter api storage:migrate -- --dry-run` 预览，再执行 `pnpm --filter api storage:migrate` 完成一次性迁移。脚本会把本地 `STORAGE_LOCAL_DIR`（默认 `apps/api/var/uploads`）中的图片上传到 COS（已存在对象跳过），并把订单明细中仍指向 `/api/v1/uploads/...` 的快照 URL 回填为 COS 公开 URL；`product_images` 只保存 `objectKey`，切换驱动后自动使用新 URL。脚本可重复执行（幂等）；本地缺失文件会列入 `missingObjects`、对应订单快照保持原 URL 不变，并以非零退出码提示。

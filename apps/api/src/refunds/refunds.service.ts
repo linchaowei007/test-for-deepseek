@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   OrderStatus,
   Prisma,
@@ -8,17 +9,29 @@ import { Injectable } from '@nestjs/common';
 import {
   AppError,
   ErrorCode,
+  MAX_REFUND_EVIDENCE_IMAGES,
   orderStatusLabel,
   type OrderStatus as SharedOrderStatus,
 } from '@supermarket/shared';
+import { decodeImageUpload } from '../integrations/storage/image-upload';
+import { assertSafeObjectKey } from '../integrations/storage/object-key';
+import { StorageService } from '../integrations/storage/storage.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  refundEvidenceOrderBy,
+  toRefundEvidenceImageViews,
+  withRefundEvidenceImageUrls,
+  type RefundEvidenceImageView,
+} from './refund-view';
 import type {
   CreateAdminRefundDto,
   CreateCustomerRefundDto,
   WechatRefundCallbackDto,
 } from './refund.schema';
+
+const REFUND_EVIDENCE_PREFIX = 'refunds/';
 
 const REFUNDABLE_STATUSES: readonly OrderStatus[] = [
   OrderStatus.PAID,
@@ -46,11 +59,23 @@ const refundOrderInclude = {
       receiverName: true,
     },
   },
+  evidenceImages: { orderBy: refundEvidenceOrderBy },
 } satisfies Prisma.RefundOrderInclude;
 
 export type RefundOrderWithOrder = Prisma.RefundOrderGetPayload<{
   include: typeof refundOrderInclude;
 }>;
+
+export type RefundOrderView = Omit<RefundOrderWithOrder, 'evidenceImages'> & {
+  evidenceImages: RefundEvidenceImageView[];
+};
+
+export interface UploadRefundEvidenceResult {
+  objectKey: string;
+  url: string;
+  contentType: string;
+  size: number;
+}
 
 export interface RefundResult {
   id: string;
@@ -65,6 +90,7 @@ export interface RefundResult {
   fromStatus: OrderStatus;
   providerRefundNo: string | null;
   orderStatus: OrderStatus;
+  evidenceImages: RefundEvidenceImageView[];
   createdAt: Date;
   processedAt: Date | null;
   idempotent: boolean;
@@ -78,6 +104,7 @@ export interface CreatePendingRefundInput {
   reason?: string | null;
   fromStatus: OrderStatus;
   sourceTransactionId?: string | null;
+  evidenceObjectKeys?: string[];
 }
 
 function generateRefundNo(now: Date = new Date()): string {
@@ -99,7 +126,46 @@ export class RefundService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly wechatPayService: WechatPayService,
+    private readonly storageService: StorageService,
   ) {}
+
+  async uploadEvidenceImage(base64Data: string): Promise<UploadRefundEvidenceResult> {
+    const decoded = decodeImageUpload(base64Data);
+    const objectKey = `${REFUND_EVIDENCE_PREFIX}${randomUUID()}.${decoded.ext}`;
+    await this.storageService.put(objectKey, decoded.data, decoded.contentType);
+    return {
+      objectKey,
+      url: this.storageService.getPublicUrl(objectKey),
+      contentType: decoded.contentType,
+      size: decoded.data.length,
+    };
+  }
+
+  private async validateEvidenceObjectKeys(objectKeys: string[]): Promise<void> {
+    if (objectKeys.length > MAX_REFUND_EVIDENCE_IMAGES) {
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        `售后凭证最多上传 ${MAX_REFUND_EVIDENCE_IMAGES} 张图片`,
+        400,
+      );
+    }
+    if (new Set(objectKeys).size !== objectKeys.length) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, '凭证图片包含重复图片', 400);
+    }
+    for (const objectKey of objectKeys) {
+      assertSafeObjectKey(objectKey);
+      if (!objectKey.startsWith(REFUND_EVIDENCE_PREFIX)) {
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          `凭证图片对象键必须以 ${REFUND_EVIDENCE_PREFIX} 开头: ${objectKey}`,
+          400,
+        );
+      }
+      if (!(await this.storageService.exists(objectKey))) {
+        throw new AppError(ErrorCode.VALIDATION_ERROR, `凭证图片不存在或已失效: ${objectKey}`, 400);
+      }
+    }
+  }
 
   async requestCustomerRefund(
     customerId: string,
@@ -107,6 +173,8 @@ export class RefundService {
     input: CreateCustomerRefundDto,
     now: Date = new Date(),
   ): Promise<RefundResult> {
+    const evidenceObjectKeys = input.evidenceObjectKeys ?? [];
+    await this.validateEvidenceObjectKeys(evidenceObjectKeys);
     const { refund, direct } = await this.prisma.$transaction(async (tx) => {
       await this.lockOrder(tx, orderId);
       const order = await tx.order.findFirst({
@@ -141,6 +209,7 @@ export class RefundService {
           amountCents,
           reason: input.reason || '用户取消订单并退款',
           fromStatus: order.status,
+          evidenceObjectKeys,
         });
         return { refund: created, direct: true };
       }
@@ -155,6 +224,7 @@ export class RefundService {
         amountCents,
         reason: input.reason || '用户申请售后',
         fromStatus: order.status,
+        evidenceObjectKeys,
       });
       return { refund: created, direct: false };
     });
@@ -212,6 +282,7 @@ export class RefundService {
       }
     }
 
+    const evidenceObjectKeys = input.evidenceObjectKeys ?? [];
     return tx.refundOrder.create({
       data: {
         refundNo: generateRefundNo(),
@@ -224,6 +295,16 @@ export class RefundService {
         reason: input.reason ?? null,
         fromStatus: input.fromStatus,
         sourceTransactionId: input.sourceTransactionId ?? null,
+        ...(evidenceObjectKeys.length > 0
+          ? {
+              evidenceImages: {
+                create: evidenceObjectKeys.map((objectKey, index) => ({
+                  objectKey,
+                  sortOrder: index,
+                })),
+              },
+            }
+          : {}),
       },
       include: refundOrderInclude,
     });
@@ -485,20 +566,39 @@ export class RefundService {
     }
   }
 
-  listAdminRefunds(status?: RefundStatus): Promise<RefundOrderWithOrder[]> {
-    return this.prisma.refundOrder.findMany({
+  async listAdminRefunds(status?: RefundStatus): Promise<RefundOrderView[]> {
+    const refunds = await this.prisma.refundOrder.findMany({
       where: status ? { status } : undefined,
       include: refundOrderInclude,
       orderBy: { createdAt: 'desc' },
     });
+    return refunds.map((refund) =>
+      withRefundEvidenceImageUrls(refund, (objectKey) => this.storageService.getPublicUrl(objectKey)),
+    );
   }
 
-  listCustomerRefunds(customerId: string): Promise<RefundOrderWithOrder[]> {
-    return this.prisma.refundOrder.findMany({
+  async getAdminRefund(refundId: string): Promise<RefundOrderView> {
+    const refund = await this.prisma.refundOrder.findUnique({
+      where: { id: refundId },
+      include: refundOrderInclude,
+    });
+    if (!refund) {
+      throw new AppError(ErrorCode.NOT_FOUND, '退款单不存在', 404);
+    }
+    return withRefundEvidenceImageUrls(refund, (objectKey) =>
+      this.storageService.getPublicUrl(objectKey),
+    );
+  }
+
+  async listCustomerRefunds(customerId: string): Promise<RefundOrderView[]> {
+    const refunds = await this.prisma.refundOrder.findMany({
       where: { customerId },
       include: refundOrderInclude,
       orderBy: { createdAt: 'desc' },
     });
+    return refunds.map((refund) =>
+      withRefundEvidenceImageUrls(refund, (objectKey) => this.storageService.getPublicUrl(objectKey)),
+    );
   }
 
   private async applyOrderStatusAfterCallback(
@@ -661,7 +761,9 @@ export class RefundService {
   }
 
   private toResult(
-    refund: Prisma.RefundOrderGetPayload<object>,
+    refund: Prisma.RefundOrderGetPayload<object> & {
+      evidenceImages?: ReadonlyArray<{ id: string; objectKey: string; sortOrder: number }>;
+    },
     orderStatus: OrderStatus,
     idempotent: boolean,
   ): RefundResult {
@@ -678,6 +780,9 @@ export class RefundService {
       fromStatus: refund.fromStatus,
       providerRefundNo: refund.providerRefundNo,
       orderStatus,
+      evidenceImages: toRefundEvidenceImageViews(refund.evidenceImages ?? [], (objectKey) =>
+        this.storageService.getPublicUrl(objectKey),
+      ),
       createdAt: refund.createdAt,
       processedAt: refund.processedAt,
       idempotent,

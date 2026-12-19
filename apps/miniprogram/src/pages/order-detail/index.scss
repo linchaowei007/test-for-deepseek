@@ -51,6 +51,66 @@
   margin-bottom: 16rpx;
 }
 
+.evidence-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin-top: 12rpx;
+}
+
+.evidence-grid--compact {
+  gap: 10rpx;
+  margin-top: 10rpx;
+}
+
+.evidence-item {
+  position: relative;
+  width: 140rpx;
+  height: 140rpx;
+}
+
+.evidence-thumb {
+  width: 140rpx;
+  height: 140rpx;
+  border-radius: 12rpx;
+  background: #eef2ef;
+}
+
+.evidence-thumb--small {
+  width: 80rpx;
+  height: 80rpx;
+  border-radius: 8rpx;
+}
+
+.evidence-add {
+  width: 140rpx;
+  height: 140rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2rpx dashed #b7c4bb;
+  border-radius: 12rpx;
+  color: #5c6b60;
+  font-size: 24rpx;
+  background: #f8faf8;
+}
+
+.evidence-remove {
+  position: absolute;
+  top: -12rpx;
+  right: -12rpx;
+  width: 40rpx;
+  height: 40rpx;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26rpx;
+  line-height: 1;
+}
+
 .refund-status {
   flex-shrink: 0;
   font-size: 24rpx;

@@ -12,12 +12,14 @@ import {
   recordActualWeightSchema,
   refundStatusQuerySchema,
   rejectRefundSchema,
+  uploadRefundEvidenceSchema,
   wechatRefundCallbackSchema,
   type CreateAdminRefundDto,
   type CreateCustomerRefundDto,
   type RecordActualWeightDto,
   type RefundStatusQuery,
   type RejectRefundDto,
+  type UploadRefundEvidenceDto,
   type WechatRefundCallbackDto,
 } from './refund.schema';
 import { RefundService } from './refunds.service';
@@ -50,6 +52,14 @@ export class RefundsController {
     return this.refundService.handleWechatRefundCallback(body, signature);
   }
 
+  @Post('evidence-images')
+  @UseGuards(CustomerAuthGuard)
+  uploadEvidenceImage(
+    @Body(new ZodValidationPipe(uploadRefundEvidenceSchema)) body: UploadRefundEvidenceDto,
+  ): ReturnType<RefundService['uploadEvidenceImage']> {
+    return this.refundService.uploadEvidenceImage(body.data);
+  }
+
   @Get('mine')
   @UseGuards(CustomerAuthGuard)
   listMyRefunds(
@@ -79,6 +89,13 @@ export class AdminRefundsController {
     @Body(new ZodValidationPipe(createAdminRefundSchema)) body: CreateAdminRefundDto,
   ): ReturnType<RefundService['createAdminRefund']> {
     return this.refundService.createAdminRefund(body);
+  }
+
+  @Get(':refundId')
+  getRefund(
+    @Param('refundId') refundId: string,
+  ): ReturnType<RefundService['getAdminRefund']> {
+    return this.refundService.getAdminRefund(refundId);
   }
 
   @Post(':refundId/approve')

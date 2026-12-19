@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { StorageModule } from '../integrations/storage/storage.module';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import {
   AdminRefundsController,
@@ -12,7 +13,7 @@ import { RefundService } from './refunds.service';
 import { WeighingService } from './weighing.service';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, StorageModule],
   controllers: [
     OrderRefundsController,
     RefundsController,
