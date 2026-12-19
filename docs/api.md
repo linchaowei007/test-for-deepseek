@@ -440,7 +440,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | PATCH | `/api/v1/admin/accounts/:accountId` | 修改角色或启停状态：`{ role?, isActive? }`；不能停用自己或修改自己的角色 |
 | POST | `/api/v1/admin/accounts/:accountId/reset-password` | 重置指定账号密码：`{ newPassword }`，至少 8 位 |
 
-角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、商品图片上传、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
+角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、商品图片上传与丢弃、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
 
 以下接口均需要管理员登录态 `Authorization: Bearer <admin-token>`（`POST /api/v1/admin/auth/login` 除外），角色限制见上。
 
@@ -449,9 +449,10 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | GET | `/api/v1/admin/stores` | 门店列表 |
 | PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` |
 | GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `images` 图片列表、`pricingMode`、可售库存 `stock`、已预占 `reserved`） |
-| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`imageObjectKeys?`、`skus[{name, priceCents, pricingMode?, stock}]`），`imageObjectKeys` 按数组顺序作为图片排序，第一张为封面 |
-| PATCH | `/api/v1/admin/products/:productId` | 修改商品名称、描述、上下架状态或图片列表（`name?`、`description?`、`status?`、`imageObjectKeys?`）；`imageObjectKeys` 传空数组表示清空图片，传新顺序表示重排 |
+| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`imageObjectKeys?`、`skus[{name, priceCents, pricingMode?, stock}]`），`imageObjectKeys` 按数组顺序作为图片排序，第一张为封面，键必须以 `products/` 开头 |
+| PATCH | `/api/v1/admin/products/:productId` | 修改商品名称、描述、上下架状态或图片列表（`name?`、`description?`、`status?`、`imageObjectKeys?`）；`imageObjectKeys` 传空数组表示清空图片，传新顺序表示重排；键必须以 `products/` 开头，并发更新按商品行锁串行执行 |
 | POST | `/api/v1/admin/uploads/images` | 上传商品图片（仅 `ADMIN`）：请求体 `{ "data": "<base64 或 data URL>" }`，按文件头校验 JPEG/PNG/WebP 且不超过 2MB，返回 `{ objectKey, url, contentType, size }` |
+| DELETE | `/api/v1/admin/uploads/images` | 丢弃未保存的上传图片（仅 `ADMIN`）：请求体 `{ "objectKeys": ["products/xxx.png"] }`，最多 20 个、不可重复；仅删除未被 `product_images` 或历史订单 `order_items.product_image_url` 引用的对象，返回 `{ deleted, retained }` |
 | PATCH | `/api/v1/admin/skus/:skuId` | 修改 SKU 名称、价格（分）、计价方式（`PIECE` / `WEIGHT`）或状态（`ON_SALE` / `OFF_SALE`） |
 | PUT | `/api/v1/admin/inventories` | 调整可售库存（`storeId`、`skuId`、`stock`），不可低于已预占库存 |
 | GET | `/api/v1/admin/orders?status=PAID` | 订单列表（`status` 可选） |
@@ -473,8 +474,11 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 
 - 存储驱动由 `STORAGE_DRIVER` 选择，默认 `local`：文件保存在 `apps/api/var/uploads`（已加入 `.gitignore`），通过 `GET /api/v1/uploads/:folder/:filename` 只读访问，接口仅允许真实存在于上传目录内的图片对象并防路径穿越；设置 `STORAGE_DRIVER=cos` 及 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_BUCKET`、`COS_REGION`（可选 `COS_PUBLIC_BASE_URL`）后切换到腾讯云 COS。
 - 图片元数据保存在 `product_images`（`product_id`、`object_key`、`sort_order`）；商品列表/门店商品列表按 `sortOrder` 升序返回 `images`，`url` 为本地相对路径或 COS 完整 URL。
-- 管理端上传使用 base64 JSON（`POST /api/v1/admin/uploads/images`），服务端按文件头识别 JPEG/PNG/WebP，拒绝其他类型和超过 2MB 的文件；不引入 multipart 依赖。`imageObjectKeys` 最多 9 张、不可重复，且必须指向已上传存在的对象。
+- 管理端上传使用 base64 JSON（`POST /api/v1/admin/uploads/images`），服务端按文件头识别 JPEG/PNG/WebP，拒绝其他类型和超过 2MB 的文件；不引入 multipart 依赖。`imageObjectKeys` 最多 9 张、不可重复，必须以 `products/` 开头且指向已上传存在的对象；`DELETE /api/v1/admin/uploads/images` 同样只接受 `products/` 开头的键。
+- 管理后台取消新增/编辑商品弹窗或移除尚未保存的新上传图片时，会调用 `DELETE /api/v1/admin/uploads/images` 立即丢弃未被引用的对象；若对象已被商品或历史订单引用则保留并在 `retained` 返回。服务中断等原因遗留的孤儿文件可用 `pnpm --filter api storage:cleanup-orphans -- --dry-run` 预览、再用 `pnpm --filter api storage:cleanup-orphans` 清理：仅删除早于保留时长（默认 1440 分钟，可用 `--min-age-minutes=60` 或环境变量 `ORPHAN_UPLOAD_MIN_AGE_MINUTES` 覆盖）且未被 `product_images` 或历史订单快照引用的本地图片文件。
+- 商品图片更新在事务内先对商品行加 `SELECT ... FOR UPDATE` 锁并重新读取当前图片，再做删除/重建，并发更新会串行执行，避免唯一约束冲突；被移除图片的孤儿对象清理在事务提交后执行。
 - 下单时 `OrderItem.productImageUrl` 保存商品主图快照。商品移除或更换图片时，若对象仍被任一历史订单引用则保留对象文件，历史订单图片继续可访问；未被引用的对象文件会被清理。
+- 从本地存储切换到 COS：先配置 `STORAGE_DRIVER=cos` 及 `COS_*`（建议先备份数据库与 `STORAGE_LOCAL_DIR` 目录），执行 `pnpm --filter api storage:migrate -- --dry-run` 预览，再执行 `pnpm --filter api storage:migrate` 完成一次性迁移。脚本会把本地 `STORAGE_LOCAL_DIR`（默认 `apps/api/var/uploads`）中的图片上传到 COS（已存在对象跳过），并把订单明细中仍指向 `/api/v1/uploads/...` 的快照 URL 回填为 COS 公开 URL；`product_images` 只保存 `objectKey`，切换驱动后自动使用新 URL。脚本可重复执行（幂等）；本地缺失文件会列入 `missingObjects`、对应订单快照保持原 URL 不变，并以非零退出码提示。
 
 履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`（管理端专用固定流转表，`REFUNDING` 等非履约状态一律拒绝），复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`；订单存在 `PENDING` 退款单时返回 `409 CONFLICT`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
 

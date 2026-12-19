@@ -318,6 +318,34 @@ const createForm = reactive({
   stock: 10,
 });
 
+async function discardUnsavedImages(images: UploadedProductImage[]): Promise<void> {
+  const objectKeys = images.filter((image) => !image.id).map((image) => image.objectKey);
+  if (objectKeys.length === 0) {
+    return;
+  }
+  try {
+    await adminApi.discardImages(objectKeys);
+  } catch {
+    // 清理失败不阻塞界面，可由孤儿清理脚本兜底
+  }
+}
+
+function handleImageRemoved(image: UploadedProductImage): void {
+  void discardUnsavedImages([image]);
+}
+
+function handleCreateDialogClosed(): void {
+  const unsaved = createImages.value;
+  createImages.value = [];
+  void discardUnsavedImages(unsaved);
+}
+
+function handleProductEditDialogClosed(): void {
+  const unsaved = productEditImages.value.filter((image) => !image.id);
+  productEditImages.value = [];
+  void discardUnsavedImages(unsaved);
+}
+
 function openCreateDialog(): void {
   if (!selectedStoreId.value) {
     ElMessage.warning('请先选择门店');
@@ -358,6 +386,7 @@ async function submitCreate(): Promise<void> {
       ],
     });
     ElMessage.success('商品已创建');
+    createImages.value = [];
     createDialogVisible.value = false;
     await loadProducts();
   } catch (error) {
@@ -405,6 +434,7 @@ async function submitProductEdit(): Promise<void> {
       imageObjectKeys: productEditImages.value.map((image) => image.objectKey),
     });
     ElMessage.success('商品已更新');
+    productEditImages.value = [];
     productEditDialogVisible.value = false;
     await loadProducts();
   } catch (error) {
@@ -840,6 +870,12 @@ function resetDashboard(): void {
   accounts.value = [];
   detailVisible.value = false;
   orderDetail.value = null;
+  const unsavedCreateImages = createImages.value;
+  createImages.value = [];
+  void discardUnsavedImages(unsavedCreateImages);
+  const unsavedEditImages = productEditImages.value.filter((image) => !image.id);
+  productEditImages.value = [];
+  void discardUnsavedImages(unsavedEditImages);
   createDialogVisible.value = false;
   productEditDialogVisible.value = false;
   editDialogVisible.value = false;
@@ -1464,7 +1500,12 @@ onBeforeUnmount(() => {
       </el-card>
     </el-main>
 
-    <el-dialog v-model="createDialogVisible" title="新增商品" width="600px">
+    <el-dialog
+      v-model="createDialogVisible"
+      title="新增商品"
+      width="600px"
+      @closed="handleCreateDialogClosed"
+    >
       <el-form label-width="100px">
         <el-form-item label="商品名称" required>
           <el-input v-model="createForm.name" maxlength="100" placeholder="例如：农夫山泉 550ml" />
@@ -1473,7 +1514,7 @@ onBeforeUnmount(() => {
           <el-input v-model="createForm.description" maxlength="500" placeholder="可选" />
         </el-form-item>
         <el-form-item label="商品图片">
-          <ProductImageManager v-model="createImages" />
+          <ProductImageManager v-model="createImages" @remove="handleImageRemoved" />
         </el-form-item>
         <el-form-item label="规格名称" required>
           <el-input v-model="createForm.skuName" maxlength="100" placeholder="例如：550ml/瓶" />
@@ -1500,7 +1541,12 @@ onBeforeUnmount(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="productEditDialogVisible" title="编辑商品" width="600px">
+    <el-dialog
+      v-model="productEditDialogVisible"
+      title="编辑商品"
+      width="600px"
+      @closed="handleProductEditDialogClosed"
+    >
       <el-form label-width="100px">
         <el-form-item label="商品名称" required>
           <el-input v-model="productEditForm.name" maxlength="100" />
@@ -1509,7 +1555,7 @@ onBeforeUnmount(() => {
           <el-input v-model="productEditForm.description" maxlength="500" placeholder="可选" />
         </el-form-item>
         <el-form-item label="商品图片">
-          <ProductImageManager v-model="productEditImages" />
+          <ProductImageManager v-model="productEditImages" @remove="handleImageRemoved" />
         </el-form-item>
       </el-form>
       <template #footer>

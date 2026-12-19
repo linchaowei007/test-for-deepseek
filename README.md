@@ -52,7 +52,7 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 ## MVP 已实现功能
 
 - 商品与 SKU 管理、门店可售库存管理（最小管理后台页面）
-- 商品图片：本地对象存储驱动（`STORAGE_DRIVER=local` 存至 `apps/api/var/uploads`，预留 `STORAGE_DRIVER=cos` + `COS_*` 切换）、管理端 base64 上传/预览/删除/排序、商品与门店接口返回图片、下单保存商品图片快照；小程序首页、商品详情头图、购物车/结算缩略图、订单列表与详情展示图片
+- 商品图片：本地对象存储驱动（`STORAGE_DRIVER=local` 存至 `apps/api/var/uploads`，预留 `STORAGE_DRIVER=cos` + `COS_*` 切换）、管理端 base64 上传/预览/删除/排序、商品与门店接口返回图片、下单保存商品图片快照；小程序首页、商品详情头图、购物车/结算缩略图、订单列表与详情展示图片；取消弹窗自动丢弃未保存上传图片，提供孤儿文件清理与本地到 COS 的一次性迁移/订单快照回填脚本
 - 管理后台订单列表、订单详情（商品/状态日志/支付记录/优惠券快照）与履约流转（开始拣货 → 开始配送 → 完成）
 - 管理后台优惠券管理：创建满减券、向顾客发放、启用/停用、查看领取与核销数量
 - 小程序购物闭环：门店商品列表/详情 → 加购 → 购物车服务端计价 → 领券中心领券 → 结算选券抵扣 → 填写地址下单 → 模拟支付 → 订单列表/详情与取消
@@ -65,6 +65,25 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 - 迟到的微信支付回调：订单已取消/超时后到账时自动记录支付并生成 `LATE_PAYMENT` 退款单
 - 称重商品多退少补：SKU 计价方式（计件/称重，元/500g）、预估重量下单、管理端拣货录入实称、整数分差价计算、自动退差退款单与 Mock 补差收款
 - 订单详情与管理后台展示支付截止时间 `payExpireAt` 及剩余支付时间提示
+
+## 对象存储维护
+
+本地存储遗留孤儿图片清理（默认只清理超过 24 小时且未被商品或历史订单引用的图片）：
+
+```bash
+pnpm --filter api storage:cleanup-orphans -- --dry-run
+pnpm --filter api storage:cleanup-orphans
+pnpm --filter api storage:cleanup-orphans -- --min-age-minutes=60
+```
+
+从本地存储切换到 COS 后执行一次性迁移（上传本地图片并回填历史订单快照 URL，支持 `--dry-run` 预览，可重复执行）：
+
+```bash
+pnpm --filter api storage:migrate -- --dry-run
+pnpm --filter api storage:migrate
+```
+
+迁移前请先配置 `STORAGE_DRIVER=cos` 与 `COS_*`，并备份数据库和 `STORAGE_LOCAL_DIR` 目录；本地缺失的对象会被报告并保持原快照 URL 不变。
 
 ## 小程序本地调试
 

@@ -64,6 +64,11 @@ export interface UploadedProductImage {
   url: string;
 }
 
+export interface DiscardImagesResult {
+  deleted: string[];
+  retained: string[];
+}
+
 export interface AdminProduct {
   id: string;
   name: string;
@@ -347,6 +352,12 @@ export const adminApi = {
     return request<UploadImageResult>('/admin/uploads/images', {
       method: 'POST',
       body: JSON.stringify({ data }),
+    }).then((res) => res.data);
+  },
+  discardImages(objectKeys: string[]): Promise<DiscardImagesResult> {
+    return request<DiscardImagesResult>('/admin/uploads/images', {
+      method: 'DELETE',
+      body: JSON.stringify({ objectKeys }),
     }).then((res) => res.data);
   },
   updateSku(skuId: string, payload: UpdateSkuPayload): Promise<AdminSku> {

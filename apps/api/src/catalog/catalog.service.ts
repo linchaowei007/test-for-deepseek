@@ -51,6 +51,13 @@ export interface UploadProductImageResult {
   size: number;
 }
 
+export interface DiscardUploadedImagesResult {
+  deleted: string[];
+  retained: string[];
+}
+
+const PRODUCT_IMAGE_PREFIX = 'products/';
+
 const productImageOrderBy = [
   { sortOrder: 'asc' as const },
   { createdAt: 'asc' as const },
@@ -84,22 +91,33 @@ export class CatalogService {
     }
     for (const objectKey of objectKeys) {
       assertSafeObjectKey(objectKey);
+      if (!objectKey.startsWith(PRODUCT_IMAGE_PREFIX)) {
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          `图片对象键必须以 ${PRODUCT_IMAGE_PREFIX} 开头: ${objectKey}`,
+          400,
+        );
+      }
       if (!(await this.storageService.exists(objectKey))) {
         throw new AppError(ErrorCode.VALIDATION_ERROR, `图片不存在或已失效: ${objectKey}`, 400);
       }
     }
   }
 
-  private async cleanupOrphanImage(objectKey: string): Promise<void> {
-    const remainingProductRefs = await this.prisma.productImage.count({
+  private async isImageReferenced(objectKey: string): Promise<boolean> {
+    const productRefs = await this.prisma.productImage.count({
       where: { objectKey },
     });
-    if (remainingProductRefs > 0) {
-      return;
+    if (productRefs > 0) {
+      return true;
     }
     const url = this.storageService.getPublicUrl(objectKey);
     const orderRefs = await this.prisma.orderItem.count({ where: { productImageUrl: url } });
-    if (orderRefs > 0) {
+    return orderRefs > 0;
+  }
+
+  private async cleanupOrphanImage(objectKey: string): Promise<void> {
+    if (await this.isImageReferenced(objectKey)) {
       return;
     }
     try {
@@ -107,6 +125,38 @@ export class CatalogService {
     } catch {
       // 对象清理失败不影响商品图片解绑
     }
+  }
+
+  async discardUploadedImages(objectKeys: string[]): Promise<DiscardUploadedImagesResult> {
+    if (new Set(objectKeys).size !== objectKeys.length) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, '图片列表包含重复图片', 400);
+    }
+    for (const objectKey of objectKeys) {
+      assertSafeObjectKey(objectKey);
+      if (!objectKey.startsWith(PRODUCT_IMAGE_PREFIX)) {
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          `图片对象键必须以 ${PRODUCT_IMAGE_PREFIX} 开头: ${objectKey}`,
+          400,
+        );
+      }
+    }
+
+    const deleted: string[] = [];
+    const retained: string[] = [];
+    for (const objectKey of objectKeys) {
+      if (await this.isImageReferenced(objectKey)) {
+        retained.push(objectKey);
+        continue;
+      }
+      try {
+        await this.storageService.delete(objectKey);
+        deleted.push(objectKey);
+      } catch {
+        retained.push(objectKey);
+      }
+    }
+    return { deleted, retained };
   }
 
   async uploadImage(base64Data: string): Promise<UploadProductImageResult> {
@@ -283,14 +333,22 @@ export class CatalogService {
   }> {
     const existing = await this.prisma.product.findFirst({
       where: { id: productId, deletedAt: null },
-      include: { images: { orderBy: productImageOrderBy } },
+      select: { id: true },
     });
     if (!existing) {
       throw new AppError(ErrorCode.NOT_FOUND, '商品不存在', 404);
     }
     await this.validateImageObjectKeys(input.imageObjectKeys);
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { updated, removedKeys } = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;
+      const current = await tx.product.findFirst({
+        where: { id: productId, deletedAt: null },
+        include: { images: { orderBy: productImageOrderBy } },
+      });
+      if (!current) {
+        throw new AppError(ErrorCode.NOT_FOUND, '商品不存在', 404);
+      }
       if (input.name !== undefined || input.description !== undefined || input.status !== undefined) {
         await tx.product.update({
           where: { id: productId },
@@ -315,20 +373,22 @@ export class CatalogService {
           });
         }
       }
-      return tx.product.findUniqueOrThrow({
+      const nextKeys =
+        input.imageObjectKeys !== undefined ? new Set(input.imageObjectKeys) : null;
+      const removed = nextKeys
+        ? current.images
+            .map((image) => image.objectKey)
+            .filter((objectKey) => !nextKeys.has(objectKey))
+        : [];
+      const saved = await tx.product.findUniqueOrThrow({
         where: { id: productId },
         include: { images: { orderBy: productImageOrderBy } },
       });
+      return { updated: saved, removedKeys: removed };
     });
 
-    if (input.imageObjectKeys !== undefined) {
-      const nextKeys = new Set(input.imageObjectKeys);
-      const removedKeys = existing.images
-        .map((image) => image.objectKey)
-        .filter((objectKey) => !nextKeys.has(objectKey));
-      for (const objectKey of removedKeys) {
-        await this.cleanupOrphanImage(objectKey);
-      }
+    for (const objectKey of removedKeys) {
+      await this.cleanupOrphanImage(objectKey);
     }
 
     return {

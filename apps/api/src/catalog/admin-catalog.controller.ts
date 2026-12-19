@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { PricingMode, ProductStatus, SkuStatus } from '@prisma/client';
 import { z } from 'zod';
 import { AdminRoles } from '../auth/admin-role.decorator';
@@ -62,6 +62,16 @@ const uploadImageSchema = z.strictObject({
 
 type UploadImageDto = z.infer<typeof uploadImageSchema>;
 
+const discardImagesSchema = z.strictObject({
+  objectKeys: z
+    .array(z.string().trim().min(1).max(200))
+    .min(1)
+    .max(20)
+    .refine((keys) => new Set(keys).size === keys.length, { message: '图片列表包含重复图片' }),
+});
+
+type DiscardImagesDto = z.infer<typeof discardImagesSchema>;
+
 const updateSkuSchema = z
   .strictObject({
     name: z.string().trim().min(1).max(100).optional(),
@@ -119,6 +129,14 @@ export class AdminCatalogController {
     @Body(new ZodValidationPipe(uploadImageSchema)) body: UploadImageDto,
   ): ReturnType<CatalogService['uploadImage']> {
     return this.catalogService.uploadImage(body.data);
+  }
+
+  @Delete('uploads/images')
+  @AdminRoles('ADMIN')
+  discardImages(
+    @Body(new ZodValidationPipe(discardImagesSchema)) body: DiscardImagesDto,
+  ): ReturnType<CatalogService['discardUploadedImages']> {
+    return this.catalogService.discardUploadedImages(body.objectKeys);
   }
 
   @Patch('skus/:skuId')

@@ -4,7 +4,7 @@ import { AppError, ErrorCode } from '@supermarket/shared';
 import { assertSafeObjectKey, contentTypeForObjectKey } from './object-key';
 import type { StorageDriver, StoredObjectData } from './storage.types';
 
-function defaultBaseDir(): string {
+export function resolveLocalUploadDir(): string {
   const configured = process.env.STORAGE_LOCAL_DIR?.trim();
   if (configured) {
     return resolve(configured);
@@ -16,7 +16,7 @@ export class LocalStorageDriver implements StorageDriver {
   private readonly baseDir: string;
 
   constructor(baseDir?: string) {
-    this.baseDir = resolve(baseDir ?? defaultBaseDir());
+    this.baseDir = resolve(baseDir ?? resolveLocalUploadDir());
   }
 
   private resolveObjectPath(objectKey: string): string {

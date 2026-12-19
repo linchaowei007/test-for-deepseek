@@ -8,6 +8,9 @@ const MAX_IMAGES = 9;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
 const images = defineModel<UploadedProductImage[]>({ required: true });
+const emit = defineEmits<{
+  (event: 'remove', image: UploadedProductImage): void;
+}>();
 const fileInput = ref<HTMLInputElement | null>(null);
 const uploading = ref(false);
 
@@ -64,7 +67,12 @@ function moveImage(index: number, delta: number): void {
 }
 
 function removeImage(index: number): void {
+  const target = images.value[index];
+  if (!target) {
+    return;
+  }
   images.value = images.value.filter((_, current) => current !== index);
+  emit('remove', target);
 }
 </script>
 

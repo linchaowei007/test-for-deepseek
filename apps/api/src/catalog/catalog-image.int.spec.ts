@@ -104,17 +104,30 @@ afterAll(async () => {
     await prisma.customer.deleteMany({ where: { id: customerId } });
   }
   if (storeId) {
-    await prisma.inventory.deleteMany({ where: { storeId } });
-  }
-  if (productId) {
-    const skus = await prisma.sku.findMany({ where: { productId }, select: { id: true } });
-    const skuIds = skus.map((sku) => sku.id);
-    if (skuIds.length > 0) {
-      await prisma.inventory.deleteMany({ where: { skuId: { in: skuIds } } });
-      await prisma.sku.deleteMany({ where: { id: { in: skuIds } } });
+    const storeInventories = await prisma.inventory.findMany({
+      where: { storeId },
+      select: { skuId: true },
+    });
+    const skuIds = storeInventories.map((inventory) => inventory.skuId);
+    const storeSkus =
+      skuIds.length > 0
+        ? await prisma.sku.findMany({
+            where: { id: { in: skuIds } },
+            select: { productId: true },
+          })
+        : [];
+    const productIds = Array.from(
+      new Set([
+        ...storeSkus.map((sku) => sku.productId),
+        ...(productId ? [productId] : []),
+      ]),
+    );
+    if (productIds.length > 0) {
+      await prisma.inventory.deleteMany({ where: { storeId } });
+      await prisma.sku.deleteMany({ where: { productId: { in: productIds } } });
+      await prisma.productImage.deleteMany({ where: { productId: { in: productIds } } });
+      await prisma.product.deleteMany({ where: { id: { in: productIds } } });
     }
-    await prisma.productImage.deleteMany({ where: { productId } });
-    await prisma.product.delete({ where: { id: productId } });
   }
   if (storeId) {
     await prisma.store.deleteMany({ where: { id: storeId } });
@@ -139,6 +152,18 @@ describe('product image upload permissions', () => {
   it('rejects STAFF on the upload endpoint with 403 FORBIDDEN', () => {
     expect(() =>
       guard.canActivate(mockContext(AdminCatalogController.prototype.uploadImage, staff)),
+    ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', httpStatus: 403 }));
+  });
+
+  it('allows ADMIN to discard uploaded images', () => {
+    expect(
+      guard.canActivate(mockContext(AdminCatalogController.prototype.discardImages, admin)),
+    ).toBe(true);
+  });
+
+  it('rejects STAFF on the discard endpoint with 403 FORBIDDEN', () => {
+    expect(() =>
+      guard.canActivate(mockContext(AdminCatalogController.prototype.discardImages, staff)),
     ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', httpStatus: 403 }));
   });
 });
@@ -249,6 +274,130 @@ describe('product images (integration)', () => {
     await catalogService.updateProduct(productId, { imageObjectKeys: [unreferenced.objectKey] });
     await catalogService.updateProduct(productId, { imageObjectKeys: [] });
     expect(await storageService.exists(unreferenced.objectKey)).toBe(false);
+  });
+
+  it('rejects existing objects outside the products/ prefix', async () => {
+    const outsideKey = 'banners/outside.png';
+    await storageService.put(outsideKey, pngBuffer('outside'), 'image/png');
+
+    await expect(
+      catalogService.createProduct({
+        storeId,
+        name: '越界图片商品',
+        imageObjectKeys: [outsideKey],
+        skus: [{ name: '规格', priceCents: 100, stock: 1 }],
+      }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: expect.stringContaining('products/'),
+    });
+
+    await expect(
+      catalogService.updateProduct(productId, { imageObjectKeys: [outsideKey] }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: expect.stringContaining('products/'),
+    });
+
+    await expect(catalogService.discardUploadedImages([outsideKey])).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: expect.stringContaining('products/'),
+    });
+  });
+
+  it('serializes image updates behind a product row lock', async () => {
+    let signalLocked!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      signalLocked = resolve;
+    });
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const lockTransaction = prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;
+      signalLocked();
+      await gate;
+    });
+    await locked;
+
+    let settled = false;
+    const updatePromise = catalogService
+      .updateProduct(productId, { imageObjectKeys: [] })
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const settledWhileLocked = settled;
+    releaseLock();
+    await lockTransaction;
+    const updated = await updatePromise;
+
+    expect(settledWhileLocked).toBe(false);
+    expect(updated.images).toEqual([]);
+  });
+
+  it('serializes concurrent product image updates without unique constraint failures', async () => {
+    const first = await catalogService.uploadImage(pngBuffer('concurrent-one').toString('base64'));
+    const second = await catalogService.uploadImage(pngBuffer('concurrent-two').toString('base64'));
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        catalogService.updateProduct(productId, {
+          imageObjectKeys:
+            index % 2 === 0
+              ? [first.objectKey, second.objectKey]
+              : [second.objectKey, first.objectKey],
+        }),
+      ),
+    );
+    expect(results).toHaveLength(6);
+
+    const listed = await catalogService.listAdminProducts(storeId);
+    const finalImages = listed.find((product) => product.id === productId)?.images ?? [];
+    expect(finalImages.map((image) => image.objectKey).sort()).toEqual(
+      [first.objectKey, second.objectKey].sort(),
+    );
+  });
+
+  it('discards unreferenced uploads and retains product or snapshot references', async () => {
+    const unused = await catalogService.uploadImage(pngBuffer('discard-unused').toString('base64'));
+    const kept = await catalogService.uploadImage(pngBuffer('discard-kept').toString('base64'));
+    const snapshot = await catalogService.uploadImage(
+      pngBuffer('discard-snapshot').toString('base64'),
+    );
+    await catalogService.updateProduct(productId, {
+      imageObjectKeys: [snapshot.objectKey],
+    });
+    const skuId = await firstSkuId(productId);
+    const createdOrder = await ordersService.createOrder(
+      customerId,
+      `image-discard-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      {
+        storeId,
+        items: [{ skuId, quantity: 1 }],
+        address: orderAddress,
+      },
+    );
+    orderIds.push(createdOrder.id);
+    await catalogService.updateProduct(productId, { imageObjectKeys: [kept.objectKey] });
+
+    const result = await catalogService.discardUploadedImages([
+      unused.objectKey,
+      kept.objectKey,
+      snapshot.objectKey,
+    ]);
+    expect(result.deleted).toEqual([unused.objectKey]);
+    expect(result.retained.sort()).toEqual([kept.objectKey, snapshot.objectKey].sort());
+    expect(await storageService.exists(unused.objectKey)).toBe(false);
+    expect(await storageService.exists(kept.objectKey)).toBe(true);
+    expect(await storageService.exists(snapshot.objectKey)).toBe(true);
+
+    await expect(catalogService.discardUploadedImages(['../secret.png'])).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+    });
+    await catalogService.updateProduct(productId, { imageObjectKeys: [] });
   });
 });
 
