@@ -1,7 +1,7 @@
 import { Image, Input, Swiper, SwiperItem, Text, View } from '@tarojs/components';
 import Taro, { useLoad, useRouter } from '@tarojs/taro';
 import { useState } from 'react';
-import { calculateWeightPriceCents, formatPrice } from '@supermarket/shared';
+import { calculateWeightPriceCents, formatBusinessHours, formatPrice } from '@supermarket/shared';
 import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { getDefaultStoreId, getStorefront } from '../../api/shop';
 import type { StoreInfo, StorefrontProduct } from '../../api/types';
@@ -57,7 +57,7 @@ export default function ProductPage() {
   const validWeight =
     !isWeighed ||
     (Number.isInteger(parsedWeight) && parsedWeight >= 1 && parsedWeight <= 100_000);
-  const canAdd = Boolean(store?.isOpen && selectedSku && maxQuantity > 0 && validWeight);
+  const canAdd = Boolean(store?.effectiveOpen && selectedSku && maxQuantity > 0 && validWeight);
   const estimatedTotalCents =
     selectedSku == null
       ? null
@@ -90,7 +90,7 @@ export default function ProductPage() {
     if (!store || !product || !selectedSku) {
       return;
     }
-    if (!store.isOpen) {
+    if (!store.effectiveOpen) {
       void Taro.showToast({ title: '门店休息中', icon: 'none' });
       return;
     }
@@ -183,7 +183,8 @@ export default function ProductPage() {
               <View className='product-hero__desc'>{product.description}</View>
             ) : null}
             <View className='muted' style={{ marginTop: '12rpx' }}>
-              {store.name} · {store.isOpen ? '营业中' : '休息中'}
+              {store.name} · {store.effectiveOpen ? '营业中' : '休息中'} ·{' '}
+              {formatBusinessHours(store.openTime, store.closeTime)}
             </View>
           </View>
 

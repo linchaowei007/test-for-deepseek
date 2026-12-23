@@ -4,13 +4,14 @@ import { CartModule } from '../cart/cart.module';
 import { CouponsModule } from '../coupons/coupons.module';
 import { StorageModule } from '../integrations/storage/storage.module';
 import { InventoryModule } from '../inventory/inventory.module';
+import { StoresModule } from '../stores/stores.module';
 import { AdminOrdersController } from './admin-orders.controller';
 import { OrderExpiryService } from './order-expiry.service';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
 
 @Module({
-  imports: [AuthModule, CartModule, InventoryModule, CouponsModule, StorageModule],
+  imports: [AuthModule, CartModule, InventoryModule, CouponsModule, StorageModule, StoresModule],
   controllers: [OrdersController, AdminOrdersController],
   providers: [OrdersService, OrderExpiryService],
   exports: [OrdersService],

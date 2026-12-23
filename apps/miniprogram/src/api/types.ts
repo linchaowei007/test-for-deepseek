@@ -15,6 +15,9 @@ export interface StoreInfo {
   longitude: number;
   deliveryRadiusKm: number;
   isOpen: boolean;
+  openTime: string | null;
+  closeTime: string | null;
+  effectiveOpen: boolean;
 }
 
 export interface StorefrontSku {

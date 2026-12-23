@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { Prisma, PricingMode, ProductStatus, SkuStatus } from '@prisma/client';
-import { AppError, ErrorCode } from '@supermarket/shared';
+import { AppError, ErrorCode, isStoreOpenAt } from '@supermarket/shared';
 import { decodeImageUpload } from '../integrations/storage/image-upload';
 import { assertSafeObjectKey } from '../integrations/storage/object-key';
 import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StoreClock } from '../stores/store-clock';
 import { escapeLikeKeyword } from './catalog-query';
 
 export interface CreateSkuInput {
@@ -135,6 +136,7 @@ export class CatalogService {
     private readonly prisma: PrismaService,
     private readonly inventoryService: InventoryService,
     private readonly storageService: StorageService,
+    private readonly clock: StoreClock = new StoreClock(),
   ) {}
 
   private categorySummary(category: {
@@ -735,6 +737,9 @@ export class CatalogService {
       latitude: number;
       longitude: number;
       isOpen: boolean;
+      openTime: string | null;
+      closeTime: string | null;
+      effectiveOpen: boolean;
       deliveryRadiusKm: number;
     };
     products: Array<{
@@ -762,6 +767,8 @@ export class CatalogService {
         latitude: true,
         longitude: true,
         isOpen: true,
+        openTime: true,
+        closeTime: true,
         deliveryRadiusKm: true,
       },
     });
@@ -814,7 +821,10 @@ export class CatalogService {
 
     const effectivePageSize = paginated ? pageSize : total;
     return {
-      store,
+      store: {
+        ...store,
+        effectiveOpen: isStoreOpenAt(store, this.clock.now()),
+      },
       products: products.map((product) => ({
         id: product.id,
         name: product.name,

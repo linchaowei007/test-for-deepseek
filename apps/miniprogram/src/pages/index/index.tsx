@@ -1,7 +1,7 @@
 import { Image, Input, ScrollView, Text, View } from '@tarojs/components';
 import Taro, { useDidShow, useLoad, useReachBottom } from '@tarojs/taro';
 import { useRef, useState } from 'react';
-import { formatPrice } from '@supermarket/shared';
+import { formatBusinessHours, formatPrice } from '@supermarket/shared';
 import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { getStorefront, listStorefrontCategories, listStores } from '../../api/shop';
 import type {
@@ -181,7 +181,7 @@ export default function Index() {
     if (!store) {
       return;
     }
-    if (!store.isOpen) {
+    if (!store.effectiveOpen) {
       void Taro.showToast({ title: '门店休息中', icon: 'none' });
       return;
     }
@@ -241,9 +241,12 @@ export default function Index() {
           <View className='card index-hero'>
             <View className='index-hero__name'>{store.name}</View>
             <View className='index-hero__address'>{store.address}</View>
+            <View className='index-hero__address'>
+              营业时间：{formatBusinessHours(store.openTime, store.closeTime)}
+            </View>
             <View className='index-hero__footer'>
               <Text className='tag' style={{ background: 'rgba(255,255,255,0.2)', color: '#fff' }}>
-                {store.isOpen ? '营业中 · 3 km 即时配送' : '休息中'}
+                {store.effectiveOpen ? '营业中 · 3 km 即时配送' : '休息中'}
               </Text>
               <Text style={{ fontSize: '24rpx', opacity: 0.9 }}>
                 配送半径 {store.deliveryRadiusKm} km
@@ -352,7 +355,7 @@ export default function Index() {
                     </View>
                   </View>
                   <View
-                    className={`btn btn--small ${sku.availableStock <= 0 || !store.isOpen ? 'btn--disabled' : ''}`}
+                    className={`btn btn--small ${sku.availableStock <= 0 || !store.effectiveOpen ? 'btn--disabled' : ''}`}
                     onClick={(event) => {
                       event.stopPropagation();
                       handleAdd(product, sku);

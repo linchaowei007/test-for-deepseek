@@ -39,6 +39,16 @@ export interface Store {
   longitude: number;
   deliveryRadiusKm: number;
   isOpen: boolean;
+  openTime: string | null;
+  closeTime: string | null;
+  effectiveOpen: boolean;
+}
+
+export interface UpdateStorePayload {
+  isOpen?: boolean;
+  deliveryRadiusKm?: number;
+  openTime?: string | null;
+  closeTime?: string | null;
 }
 
 export interface AdminSku {
@@ -378,6 +388,12 @@ export const adminApi = {
   },
   listStores(): Promise<Store[]> {
     return request<Store[]>('/admin/stores').then((res) => res.data);
+  },
+  updateStore(storeId: string, payload: UpdateStorePayload): Promise<Store> {
+    return request<Store>(`/admin/stores/${encodeURIComponent(storeId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
   },
   listCategories(): Promise<AdminCategory[]> {
     return request<AdminCategory[]>('/admin/categories').then((res) => res.data);

@@ -83,6 +83,71 @@ const selectedStore = computed(() =>
   stores.value.find((store) => store.id === selectedStoreId.value),
 );
 
+function formatStoreHours(store: Store): string {
+  return store.openTime && store.closeTime
+    ? `${store.openTime}–${store.closeTime}`
+    : '全天营业';
+}
+
+const storeConfigDialogVisible = ref(false);
+const savingStore = ref(false);
+const storeConfigForm = reactive({
+  isOpen: true,
+  deliveryRadiusKm: 3,
+  openTime: '',
+  closeTime: '',
+});
+
+function openStoreConfigDialog(): void {
+  const store = selectedStore.value;
+  if (!store) {
+    return;
+  }
+  storeConfigForm.isOpen = store.isOpen;
+  storeConfigForm.deliveryRadiusKm = store.deliveryRadiusKm;
+  storeConfigForm.openTime = store.openTime ?? '';
+  storeConfigForm.closeTime = store.closeTime ?? '';
+  storeConfigDialogVisible.value = true;
+}
+
+async function submitStoreConfig(): Promise<void> {
+  const store = selectedStore.value;
+  if (!store) {
+    return;
+  }
+  const openTime = storeConfigForm.openTime.trim();
+  const closeTime = storeConfigForm.closeTime.trim();
+  const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (Boolean(openTime) !== Boolean(closeTime)) {
+    ElMessage.warning('营业开始和结束时间必须同时填写，或同时留空表示全天营业');
+    return;
+  }
+  if (openTime && (!timePattern.test(openTime) || !timePattern.test(closeTime))) {
+    ElMessage.warning('营业时间格式必须为 HH:mm');
+    return;
+  }
+  if (openTime && openTime === closeTime) {
+    ElMessage.warning('营业开始和结束时间不能相同');
+    return;
+  }
+  savingStore.value = true;
+  try {
+    await adminApi.updateStore(store.id, {
+      isOpen: storeConfigForm.isOpen,
+      deliveryRadiusKm: storeConfigForm.deliveryRadiusKm,
+      openTime: openTime || null,
+      closeTime: closeTime || null,
+    });
+    ElMessage.success('门店配置已更新');
+    storeConfigDialogVisible.value = false;
+    await loadStores();
+  } catch (error) {
+    showError(error, '更新门店配置失败');
+  } finally {
+    savingStore.value = false;
+  }
+}
+
 function showError(error: unknown, fallback: string): void {
   if (!currentAdmin.value && !getAdminToken()) {
     return;
@@ -1277,13 +1342,19 @@ onBeforeUnmount(() => {
           <el-option
             v-for="store in stores"
             :key="store.id"
-            :label="`${store.name}${store.isOpen ? '' : '（休息中）'}`"
+            :label="`${store.name}${store.effectiveOpen ? '' : '（休息中）'}`"
             :value="store.id"
           />
         </el-select>
-        <el-tag v-if="selectedStore" :type="selectedStore.isOpen ? 'success' : 'info'">
-          {{ selectedStore.isOpen ? '营业中' : '休息中' }}
+        <el-tag v-if="selectedStore" :type="selectedStore.effectiveOpen ? 'success' : 'info'">
+          {{ selectedStore.effectiveOpen ? '营业中' : '休息中' }}
         </el-tag>
+        <span v-if="selectedStore" class="muted store-hours">
+          {{ formatStoreHours(selectedStore) }}
+        </span>
+        <el-button v-if="isAdmin && selectedStore" link type="primary" @click="openStoreConfigDialog">
+          门店配置
+        </el-button>
         <div class="admin-user">
           <span class="admin-user__name">{{ currentAdmin?.username }}</span>
           <el-tag size="small" :type="currentAdmin?.role === 'ADMIN' ? 'danger' : 'info'">
@@ -2149,6 +2220,57 @@ onBeforeUnmount(() => {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="storeConfigDialogVisible" title="门店配置" width="480px">
+      <el-form label-width="120px">
+        <el-form-item label="门店">
+          <span>{{ selectedStore?.name }}</span>
+        </el-form-item>
+        <el-form-item label="营业状态">
+          <el-switch
+            v-model="storeConfigForm.isOpen"
+            active-text="营业中"
+            inactive-text="临时休息"
+          />
+        </el-form-item>
+        <el-form-item label="营业开始时间">
+          <el-input
+            v-model="storeConfigForm.openTime"
+            maxlength="5"
+            clearable
+            placeholder="HH:mm，例如 08:00"
+          />
+        </el-form-item>
+        <el-form-item label="营业结束时间">
+          <el-input
+            v-model="storeConfigForm.closeTime"
+            maxlength="5"
+            clearable
+            placeholder="HH:mm，例如 22:00"
+          />
+        </el-form-item>
+        <el-form-item>
+          <span class="muted">
+            两项都留空表示全天营业；支持跨午夜时段（如 22:00–02:00），当前按 Asia/Shanghai 时区计算。
+          </span>
+        </el-form-item>
+        <el-form-item label="配送半径（km）" required>
+          <el-input-number
+            v-model="storeConfigForm.deliveryRadiusKm"
+            :min="0.1"
+            :max="100"
+            :step="0.5"
+            :precision="1"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="storeConfigDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingStore" @click="submitStoreConfig">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" title="订单详情" size="760px">
       <div v-loading="loadingDetail">
         <template v-if="orderDetail">
@@ -2432,6 +2554,10 @@ onBeforeUnmount(() => {
 
 .store-select {
   width: 240px;
+}
+
+.store-hours {
+  margin-top: 0;
 }
 
 .toolbar {

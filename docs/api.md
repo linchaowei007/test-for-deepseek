@@ -54,7 +54,7 @@
 
 ### GET /api/v1/stores/:storeId
 
-查询门店信息（名称、地址、坐标、配送半径、是否营业）。
+查询门店信息（名称、地址、坐标、配送半径、营业时间与营业状态）。返回字段包括 `isOpen`（管理员手动营业开关）、`openTime` / `closeTime`（`HH:mm`，均为 `null` 表示全天营业，支持跨午夜时段）与 `effectiveOpen`（`isOpen && 当前 Asia/Shanghai 时间处于营业时段内`）。`effectiveOpen=false` 时下单返回 `409 STORE_CLOSED`。
 
 ### GET /api/v1/stores
 
@@ -69,7 +69,10 @@
     "latitude": 39.9087,
     "longitude": 116.3975,
     "deliveryRadiusKm": 3,
-    "isOpen": true
+    "isOpen": true,
+    "openTime": "08:00",
+    "closeTime": "22:00",
+    "effectiveOpen": true
   }
 ]
 ```
@@ -110,6 +113,9 @@
     "latitude": 39.9087,
     "longitude": 116.3975,
     "isOpen": true,
+    "openTime": "08:00",
+    "closeTime": "22:00",
+    "effectiveOpen": true,
     "deliveryRadiusKm": 3
   },
   "products": [
@@ -267,7 +273,7 @@
 
 服务端校验与处理：
 
-1. 门店存在且营业中；
+1. 门店存在且营业中（`isOpen=true` 且当前 Asia/Shanghai 时间在 `openTime`–`closeTime` 营业时段内；`openTime`/`closeTime` 为空表示全天营业），否则返回 `409 STORE_CLOSED`；
 2. 解析并校验收货地址归属，收货地址在门店配送半径内（越界返回 `400 OUT_OF_DELIVERY_RANGE`）；
 3. 服务端重新计价并保存商品快照（名称、规格、单价）；
 4. 传入 `customerCouponId` 时由 `CouponService` 校验归属、`AVAILABLE` 状态、有效期与使用门槛，计算 `discountCents`，并在订单创建后原子锁定为 `LOCKED`；
@@ -492,7 +498,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/admin/stores` | 门店列表 |
-| PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` |
+| PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` / 营业时间 `openTime`、`closeTime`（`HH:mm`，必须同时提交；均为 `null` 表示全天营业；支持跨午夜且两者不能相同；格式非法返回 `400 VALIDATION_ERROR`） |
 | GET | `/api/v1/admin/categories` | 商品分类列表（仅 `ADMIN`，含停用分类、排序 `sortOrder`、启用状态 `enabled`、未删除商品数 `productCount`） |
 | POST | `/api/v1/admin/categories` | 新增分类（仅 `ADMIN`）：`{ name, sortOrder?, enabled? }`，`sortOrder` 默认 0、`enabled` 默认 true；启用中的分类名称不可重复（忽略首尾空格与大小写），重名返回 `409 CONFLICT` |
 | PATCH | `/api/v1/admin/categories/:categoryId` | 修改分类名称、排序或启停状态（仅 `ADMIN`）：`{ name?, sortOrder?, enabled? }`；改名与其他启用分类重名返回 `409 CONFLICT` |

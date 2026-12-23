@@ -58,6 +58,9 @@ const store = {
   longitude: 116.3975,
   deliveryRadiusKm: 3,
   isOpen: true,
+  openTime: null,
+  closeTime: null,
+  effectiveOpen: true,
 };
 
 function categoryFixture(
@@ -228,6 +231,12 @@ function createFetchMock(options: {
     }
     if (url.endsWith('/admin/stores')) {
       return envelope([store]);
+    }
+    if (url.includes('/admin/stores/') && method === 'PATCH') {
+      Object.assign(store, body, {
+        effectiveOpen: body.isOpen ?? store.isOpen,
+      });
+      return envelope({ ...store });
     }
     if (url.endsWith('/admin/categories') && method === 'GET') {
       return envelope([...categories]);
@@ -565,6 +574,39 @@ describe('admin category management UI', () => {
       name: '红富士苹果',
       categoryId: 'cat-snacks',
     });
+  });
+
+  it('updates store business hours from the header config dialog', async () => {
+    const { fetchMock } = createFetchMock();
+    await mountApp(fetchMock);
+    await waitFor(() => container.textContent?.includes('全天营业'));
+
+    findButton(container, '门店配置').click();
+    const dialog = await waitFor(() => findDialog('门店配置'));
+    const openInput = formItem(dialog, '营业开始时间').querySelector<HTMLInputElement>('input');
+    const closeInput = formItem(dialog, '营业结束时间').querySelector<HTMLInputElement>('input');
+    setInputValue(openInput!, '08:00');
+    setInputValue(closeInput!, '22:00');
+    await flush();
+    findButton(dialog, '保存').click();
+
+    await waitFor(() =>
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).includes('/admin/stores/store-1') && init?.method === 'PATCH',
+      ),
+    );
+    const patchCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).includes('/admin/stores/store-1') && init?.method === 'PATCH',
+    );
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toMatchObject({
+      isOpen: true,
+      deliveryRadiusKm: 3,
+      openTime: '08:00',
+      closeTime: '22:00',
+    });
+    await waitFor(() => container.textContent?.includes('08:00–22:00'));
   });
 
   it('hides category management from STAFF accounts', async () => {

@@ -113,6 +113,9 @@ const store = {
   longitude: 116.3975,
   deliveryRadiusKm: 3,
   isOpen: true,
+  openTime: null,
+  closeTime: null,
+  effectiveOpen: true,
 };
 
 const categories: StorefrontCategory[] = [
@@ -290,6 +293,7 @@ describe('mini program home category and search interactions', () => {
     await waitFor(() => productNames().length === 10);
 
     expect(container.textContent).toContain('本地超市演示店');
+    expect(container.textContent).toContain('营业时间：全天营业');
     const tabTexts = Array.from(container.querySelectorAll('.category-tab')).map((element) =>
       element.textContent?.replace(/\s+/g, ''),
     );
@@ -368,6 +372,39 @@ describe('mini program home category and search interactions', () => {
       page: 1,
       pageSize: 10,
     });
+  });
+
+  it('shows business hours and blocks adding items when the store is closed', async () => {
+    const closedStore = {
+      ...store,
+      openTime: '08:00',
+      closeTime: '22:00',
+      effectiveOpen: false,
+    };
+    mocks.listStores.mockResolvedValue([closedStore]);
+    mocks.getStorefront.mockImplementation(async (_storeId: string) => ({
+      ...pageResult(allProducts.slice(0, 10), 1, 10, allProducts.length),
+      store: closedStore,
+      pagination: {
+        page: 1,
+        pageSize: 10,
+        total: allProducts.length,
+        totalPages: 2,
+        hasMore: true,
+      },
+    }));
+    await act(async () => {
+      root.render(<Index />);
+    });
+    await waitFor(() => productNames().length === 10);
+
+    expect(container.textContent).toContain('营业时间：08:00–22:00');
+    expect(container.querySelector('.tag')?.textContent).toContain('休息中');
+    const addButton = container.querySelector('.sku-row .btn');
+    expect(addButton?.className).toContain('btn--disabled');
+    await click(addButton);
+    expect(mocks.showToast).toHaveBeenCalledWith({ title: '门店休息中', icon: 'none' });
+    expect(mocks.addToCart).not.toHaveBeenCalled();
   });
 
   it('loads the next page through the reach-bottom hook and handles request errors', async () => {

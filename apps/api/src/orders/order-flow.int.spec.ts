@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { OrderStatus, PrismaClient } from '@prisma/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppError } from '@supermarket/shared';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
@@ -12,6 +12,7 @@ import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service'
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RefundService } from '../refunds/refunds.service';
+import { StoreClock } from '../stores/store-clock';
 import { OrdersService } from './orders.service';
 
 for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../../.env')]) {
@@ -339,5 +340,56 @@ describe('Order fulfillment flow (integration)', () => {
     await refundService.rejectRefund(pending.id, '核实不通过');
     const completed = await ordersService.confirmReceipt(customerId, order.id);
     expect(completed.status).toBe(OrderStatus.COMPLETED);
+  });
+
+  it('rejects orders outside business hours and respects the manual rest switch', async () => {
+    const clock = new StoreClock();
+    const nowSpy = vi.spyOn(clock, 'now');
+    const serviceWithClock = new OrdersService(
+      prismaService,
+      pricingService,
+      inventoryService,
+      couponService,
+      storageService,
+      clock,
+    );
+    await prisma.store.update({
+      where: { id: storeId },
+      data: { isOpen: true, openTime: '08:00', closeTime: '22:00' },
+    });
+    try {
+      nowSpy.mockReturnValue(new Date('2026-12-23T00:00:00Z')); // 08:00 Shanghai, open boundary
+      const order = await serviceWithClock.createOrder(
+        customerId,
+        `key-hours-open-${Date.now()}`,
+        { storeId, items: [{ skuId, quantity: 1 }], address },
+      );
+      orderIds.push(order.id);
+
+      nowSpy.mockReturnValue(new Date('2026-12-23T14:00:00Z')); // 22:00 Shanghai, close boundary
+      await expect(
+        serviceWithClock.createOrder(customerId, `key-hours-closed-${Date.now()}`, {
+          storeId,
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+      ).rejects.toMatchObject({ code: 'STORE_CLOSED' });
+
+      nowSpy.mockReturnValue(new Date('2026-12-23T02:00:00Z')); // 10:00 Shanghai
+      await prisma.store.update({ where: { id: storeId }, data: { isOpen: false } });
+      await expect(
+        serviceWithClock.createOrder(customerId, `key-hours-rest-${Date.now()}`, {
+          storeId,
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+      ).rejects.toMatchObject({ code: 'STORE_CLOSED' });
+    } finally {
+      await prisma.store.update({
+        where: { id: storeId },
+        data: { isOpen: true, openTime: null, closeTime: null },
+      });
+      nowSpy.mockRestore();
+    }
   });
 });

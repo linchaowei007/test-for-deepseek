@@ -79,6 +79,8 @@ model Store {
   longitude        Float
   deliveryRadiusKm Float    @map("delivery_radius_km")
   isOpen           Boolean   @default(true) @map("is_open")
+  openTime         String?   @map("open_time") @db.VarChar(5)
+  closeTime        String?   @map("close_time") @db.VarChar(5)
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
   deletedAt        DateTime? @map("deleted_at")

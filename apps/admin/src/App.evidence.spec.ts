@@ -213,6 +213,9 @@ function createFetchMock(refunds = [pendingRefund, successRefund]) {
           longitude: 116.3975,
           deliveryRadiusKm: 3,
           isOpen: true,
+          openTime: null,
+          closeTime: null,
+          effectiveOpen: true,
         },
       ]);
     }

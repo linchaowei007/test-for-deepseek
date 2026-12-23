@@ -1,6 +1,6 @@
 import { OrderStatus as PrismaOrderStatus, PricingMode, Prisma } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
-import { AppError, ErrorCode, type OrderStatus } from '@supermarket/shared';
+import { AppError, ErrorCode, isWithinBusinessHours, type OrderStatus } from '@supermarket/shared';
 import { formatFullAddress } from '../addresses/address.util';
 import { normalizeItems } from '../cart/pricing';
 import { PricingService } from '../cart/pricing.service';
@@ -14,6 +14,7 @@ import {
   type RefundEvidenceImageView,
 } from '../refunds/refund-view';
 import { isWithinDeliveryRange } from '../stores/delivery';
+import { StoreClock } from '../stores/store-clock';
 import { generateOrderNo } from './order-no';
 import { OrderStateMachine } from './order-state-machine';
 import { getOrderPaymentTimeoutMs } from './order-expiry.config';
@@ -61,6 +62,7 @@ export class OrdersService {
     private readonly inventoryService: InventoryService,
     private readonly couponService: CouponService,
     private readonly storageService: StorageService,
+    private readonly clock: StoreClock = new StoreClock(),
   ) {}
 
   private withEvidenceImageUrls(order: OrderDetail): OrderDetailView {
@@ -86,13 +88,14 @@ export class OrdersService {
 
     try {
       const order = await this.prisma.$transaction(async (tx) => {
+        const now = this.clock.now();
         const store = await tx.store.findFirst({
           where: { id: input.storeId, deletedAt: null },
         });
         if (!store) {
           throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
         }
-        if (!store.isOpen) {
+        if (!store.isOpen || !isWithinBusinessHours(store, now)) {
           throw new AppError(ErrorCode.STORE_CLOSED, '门店休息中', 409);
         }
         const address = await this.resolveOrderAddress(tx, customerId, input);
@@ -109,7 +112,6 @@ export class OrdersService {
         }
 
         const quote = await this.pricingService.quote(input.storeId, input.items, tx);
-        const now = new Date();
         const couponPreview = input.customerCouponId
           ? await this.couponService.preview(
               customerId,
