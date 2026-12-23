@@ -36,13 +36,37 @@ export interface StorefrontProduct {
   id: string;
   name: string;
   description: string | null;
+  categoryId: string | null;
   images: ProductImage[];
   skus: StorefrontSku[];
+}
+
+export interface StorefrontCategory {
+  id: string;
+  name: string;
+  sortOrder: number;
+  productCount: number;
+}
+
+export interface StorefrontPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  hasMore: boolean;
 }
 
 export interface StorefrontResponse {
   store: StoreInfo;
   products: StorefrontProduct[];
+  pagination: StorefrontPagination;
+}
+
+export interface StorefrontQuery {
+  categoryId?: string;
+  keyword?: string;
+  page?: number;
+  pageSize?: number;
 }
 
 export interface QuoteLine {

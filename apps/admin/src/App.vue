@@ -14,6 +14,7 @@ import { resolveAssetUrl } from './api/http';
 import {
   adminApi,
   type AdminAccount,
+  type AdminCategory,
   type AdminCoupon,
   type AdminCustomer,
   type AdminLoginResult,
@@ -38,6 +39,7 @@ interface SkuRow {
   productId: string;
   productName: string;
   description: string | null;
+  categoryName: string;
   images: AdminProductImage[];
   sku: AdminSku;
   isFirstSku: boolean;
@@ -50,12 +52,14 @@ const isAdmin = computed(() => currentAdmin.value?.role === 'ADMIN');
 const stores = ref<Store[]>([]);
 const selectedStoreId = ref('');
 const products = ref<AdminProduct[]>([]);
+const categories = ref<AdminCategory[]>([]);
 const orders = ref<AdminOrder[]>([]);
 const coupons = ref<AdminCoupon[]>([]);
 const customers = ref<AdminCustomer[]>([]);
 const refunds = ref<AdminRefund[]>([]);
 const accounts = ref<AdminAccount[]>([]);
 const loadingProducts = ref(false);
+const loadingCategories = ref(false);
 const loadingOrders = ref(false);
 const loadingCoupons = ref(false);
 const loadingRefunds = ref(false);
@@ -67,6 +71,7 @@ const skuRows = computed<SkuRow[]>(() =>
       productId: product.id,
       productName: product.name,
       description: product.description,
+      categoryName: product.category?.name ?? '未分类',
       images: product.images ?? [],
       sku,
       isFirstSku: index === 0,
@@ -111,6 +116,21 @@ async function loadProducts(): Promise<void> {
     showError(error, '加载商品失败');
   } finally {
     loadingProducts.value = false;
+  }
+}
+
+async function loadCategories(): Promise<void> {
+  if (!isAdmin.value) {
+    categories.value = [];
+    return;
+  }
+  loadingCategories.value = true;
+  try {
+    categories.value = await adminApi.listCategories();
+  } catch (error) {
+    showError(error, '加载分类失败');
+  } finally {
+    loadingCategories.value = false;
   }
 }
 
@@ -307,12 +327,96 @@ async function submitIssueCoupon(): Promise<void> {
   }
 }
 
+const categoryDialogVisible = ref(false);
+const savingCategory = ref(false);
+const deletingCategoryId = ref('');
+const categoryForm = reactive({
+  categoryId: '',
+  name: '',
+  sortOrder: 0,
+  enabled: true,
+});
+
+function openCreateCategoryDialog(): void {
+  categoryForm.categoryId = '';
+  categoryForm.name = '';
+  categoryForm.sortOrder = 0;
+  categoryForm.enabled = true;
+  categoryDialogVisible.value = true;
+}
+
+function openEditCategoryDialog(category: AdminCategory): void {
+  categoryForm.categoryId = category.id;
+  categoryForm.name = category.name;
+  categoryForm.sortOrder = category.sortOrder;
+  categoryForm.enabled = category.enabled;
+  categoryDialogVisible.value = true;
+}
+
+async function submitCategory(): Promise<void> {
+  if (!categoryForm.name.trim()) {
+    ElMessage.warning('请填写分类名称');
+    return;
+  }
+  savingCategory.value = true;
+  try {
+    if (categoryForm.categoryId) {
+      await adminApi.updateCategory(categoryForm.categoryId, {
+        name: categoryForm.name.trim(),
+        sortOrder: categoryForm.sortOrder,
+        enabled: categoryForm.enabled,
+      });
+      ElMessage.success('分类已更新');
+    } else {
+      await adminApi.createCategory({
+        name: categoryForm.name.trim(),
+        sortOrder: categoryForm.sortOrder,
+        enabled: categoryForm.enabled,
+      });
+      ElMessage.success('分类已创建');
+    }
+    categoryDialogVisible.value = false;
+    await Promise.all([loadCategories(), loadProducts()]);
+  } catch (error) {
+    showError(error, '保存分类失败');
+  } finally {
+    savingCategory.value = false;
+  }
+}
+
+async function deleteCategory(category: AdminCategory): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除分类「${category.name}」吗？删除后商品会保留，并自动改为未分类。`,
+      '删除分类',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  deletingCategoryId.value = category.id;
+  try {
+    const result = await adminApi.deleteCategory(category.id);
+    ElMessage.success(
+      result.uncategorizedProductCount > 0
+        ? `分类已删除，${result.uncategorizedProductCount} 个商品已改为未分类`
+        : '分类已删除',
+    );
+    await Promise.all([loadCategories(), loadProducts()]);
+  } catch (error) {
+    showError(error, '删除分类失败');
+  } finally {
+    deletingCategoryId.value = '';
+  }
+}
+
 const createDialogVisible = ref(false);
 const creating = ref(false);
 const createImages = ref<UploadedProductImage[]>([]);
 const createForm = reactive({
   name: '',
   description: '',
+  categoryId: '',
   skuName: '',
   priceCents: 100,
   pricingMode: 'PIECE' as PricingMode,
@@ -354,6 +458,7 @@ function openCreateDialog(): void {
   }
   createForm.name = '';
   createForm.description = '';
+  createForm.categoryId = '';
   createForm.skuName = '';
   createForm.priceCents = 100;
   createForm.pricingMode = 'PIECE';
@@ -376,6 +481,7 @@ async function submitCreate(): Promise<void> {
       storeId: selectedStoreId.value,
       name: createForm.name.trim(),
       description: createForm.description.trim() || undefined,
+      categoryId: createForm.categoryId || null,
       imageObjectKeys: createImages.value.map((image) => image.objectKey),
       skus: [
         {
@@ -404,6 +510,7 @@ const productEditForm = reactive({
   productId: '',
   name: '',
   description: '',
+  categoryId: '',
 });
 
 function openProductEditDialog(row: SkuRow): void {
@@ -414,6 +521,7 @@ function openProductEditDialog(row: SkuRow): void {
   productEditForm.productId = product.id;
   productEditForm.name = product.name;
   productEditForm.description = product.description ?? '';
+  productEditForm.categoryId = product.categoryId ?? '';
   productEditImages.value = (product.images ?? []).map((image) => ({
     id: image.id,
     objectKey: image.objectKey,
@@ -432,6 +540,7 @@ async function submitProductEdit(): Promise<void> {
     await adminApi.updateProduct(productEditForm.productId, {
       name: productEditForm.name.trim(),
       description: productEditForm.description.trim(),
+      categoryId: productEditForm.categoryId || null,
       imageObjectKeys: productEditImages.value.map((image) => image.objectKey),
     });
     ElMessage.success('商品已更新');
@@ -872,7 +981,7 @@ async function loadDashboard(): Promise<void> {
   await loadStores();
   const tasks: Promise<void>[] = [loadOrders()];
   if (isAdmin.value) {
-    tasks.push(loadCoupons(), loadRefunds(), loadAccounts());
+    tasks.push(loadCategories(), loadCoupons(), loadRefunds(), loadAccounts());
   }
   await Promise.all(tasks);
 }
@@ -882,6 +991,7 @@ function resetDashboard(): void {
   stores.value = [];
   selectedStoreId.value = '';
   products.value = [];
+  categories.value = [];
   orders.value = [];
   coupons.value = [];
   customers.value = [];
@@ -897,6 +1007,7 @@ function resetDashboard(): void {
   void discardUnsavedImages(unsavedEditImages);
   createDialogVisible.value = false;
   productEditDialogVisible.value = false;
+  categoryDialogVisible.value = false;
   editDialogVisible.value = false;
   stockDialogVisible.value = false;
   createCouponDialogVisible.value = false;
@@ -1220,6 +1331,7 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
               </el-table-column>
+              <el-table-column prop="categoryName" label="分类" width="120" />
               <el-table-column prop="sku.name" label="规格" min-width="120" />
               <el-table-column label="价格" width="130">
                 <template #default="{ row }">
@@ -1255,6 +1367,48 @@ onBeforeUnmount(() => {
                   </el-button>
                   <el-button link type="primary" @click="openEditDialog(row)">编辑</el-button>
                   <el-button link type="primary" @click="openStockDialog(row)">改库存</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane v-if="isAdmin" label="商品分类" name="categories">
+            <div class="toolbar">
+              <el-button type="primary" @click="openCreateCategoryDialog">新增分类</el-button>
+              <el-button :loading="loadingCategories" @click="loadCategories">刷新</el-button>
+            </div>
+            <el-table
+              v-loading="loadingCategories"
+              :data="categories"
+              row-key="id"
+              empty-text="暂无分类，请点击“新增分类”"
+            >
+              <el-table-column prop="name" label="分类名称" min-width="180" />
+              <el-table-column prop="sortOrder" label="排序" width="100" />
+              <el-table-column label="启用状态" width="110">
+                <template #default="{ row }">
+                  <el-tag :type="row.enabled ? 'success' : 'info'">
+                    {{ row.enabled ? '启用' : '停用' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="productCount" label="商品数" width="100" />
+              <el-table-column label="创建时间" width="190">
+                <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="160">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="openEditCategoryDialog(row)">
+                    编辑
+                  </el-button>
+                  <el-button
+                    link
+                    type="danger"
+                    :loading="deletingCategoryId === row.id"
+                    @click="deleteCategory(row)"
+                  >
+                    删除
+                  </el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -1555,6 +1709,21 @@ onBeforeUnmount(() => {
         <el-form-item label="商品描述">
           <el-input v-model="createForm.description" maxlength="500" placeholder="可选" />
         </el-form-item>
+        <el-form-item label="商品分类">
+          <el-select
+            v-model="createForm.categoryId"
+            clearable
+            placeholder="未分类"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="category in categories"
+              :key="category.id"
+              :label="`${category.name}${category.enabled ? '' : '（已停用）'}`"
+              :value="category.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="商品图片">
           <ProductImageManager v-model="createImages" @remove="handleImageRemoved" />
         </el-form-item>
@@ -1596,6 +1765,21 @@ onBeforeUnmount(() => {
         <el-form-item label="商品描述">
           <el-input v-model="productEditForm.description" maxlength="500" placeholder="可选" />
         </el-form-item>
+        <el-form-item label="商品分类">
+          <el-select
+            v-model="productEditForm.categoryId"
+            clearable
+            placeholder="未分类"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="category in categories"
+              :key="category.id"
+              :label="`${category.name}${category.enabled ? '' : '（已停用）'}`"
+              :value="category.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="商品图片">
           <ProductImageManager v-model="productEditImages" @remove="handleImageRemoved" />
         </el-form-item>
@@ -1603,6 +1787,35 @@ onBeforeUnmount(() => {
       <template #footer>
         <el-button @click="productEditDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="savingProduct" @click="submitProductEdit">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="categoryDialogVisible"
+      :title="categoryForm.categoryId ? '编辑分类' : '新增分类'"
+      width="440px"
+    >
+      <el-form label-width="90px">
+        <el-form-item label="分类名称" required>
+          <el-input v-model="categoryForm.name" maxlength="50" placeholder="例如：新鲜水果" />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number v-model="categoryForm.sortOrder" :min="0" :step="10" />
+          <span class="muted" style="margin-left: 10px">数字越小越靠前</span>
+        </el-form-item>
+        <el-form-item label="启用状态">
+          <el-switch
+            v-model="categoryForm.enabled"
+            active-text="启用"
+            inactive-text="停用"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="categoryDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingCategory" @click="submitCategory">
           保存
         </el-button>
       </template>

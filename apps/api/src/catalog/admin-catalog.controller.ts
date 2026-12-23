@@ -22,6 +22,7 @@ const createProductSchema = z.strictObject({
   storeId: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(500).optional(),
+  categoryId: z.string().trim().min(1).max(100).nullable().optional(),
   imageObjectKeys: imageObjectKeysSchema.optional(),
   skus: z
     .array(
@@ -42,6 +43,7 @@ const updateProductSchema = z
   .strictObject({
     name: z.string().trim().min(1).max(100).optional(),
     description: z.string().trim().max(500).optional(),
+    categoryId: z.string().trim().min(1).max(100).nullable().optional(),
     status: z.enum(['ON_SALE', 'OFF_SALE']).optional(),
     imageObjectKeys: imageObjectKeysSchema.optional(),
   })
@@ -49,12 +51,37 @@ const updateProductSchema = z
     (value) =>
       value.name !== undefined ||
       value.description !== undefined ||
+      value.categoryId !== undefined ||
       value.status !== undefined ||
       value.imageObjectKeys !== undefined,
     { message: '至少提供一个需要更新的字段' },
   );
 
 type UpdateProductDto = z.infer<typeof updateProductSchema>;
+
+const createCategorySchema = z.strictObject({
+  name: z.string().trim().min(1).max(50),
+  sortOrder: z.number().int().min(-999_999).max(999_999).optional(),
+  enabled: z.boolean().optional(),
+});
+
+type CreateCategoryDto = z.infer<typeof createCategorySchema>;
+
+const updateCategorySchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(50).optional(),
+    sortOrder: z.number().int().min(-999_999).max(999_999).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined ||
+      value.sortOrder !== undefined ||
+      value.enabled !== undefined,
+    { message: '至少提供一个需要更新的字段' },
+  );
+
+type UpdateCategoryDto = z.infer<typeof updateCategorySchema>;
 
 const uploadImageSchema = z.strictObject({
   data: z.string().min(1),
@@ -101,6 +128,37 @@ export class AdminCatalogController {
     @Query(new ZodValidationPipe(listProductsQuerySchema)) query: ListProductsQuery,
   ): ReturnType<CatalogService['listAdminProducts']> {
     return this.catalogService.listAdminProducts(query.storeId);
+  }
+
+  @Get('categories')
+  @AdminRoles('ADMIN')
+  listCategories(): ReturnType<CatalogService['listAdminCategories']> {
+    return this.catalogService.listAdminCategories();
+  }
+
+  @Post('categories')
+  @AdminRoles('ADMIN')
+  createCategory(
+    @Body(new ZodValidationPipe(createCategorySchema)) body: CreateCategoryDto,
+  ): ReturnType<CatalogService['createCategory']> {
+    return this.catalogService.createCategory(body);
+  }
+
+  @Patch('categories/:categoryId')
+  @AdminRoles('ADMIN')
+  updateCategory(
+    @Param('categoryId') categoryId: string,
+    @Body(new ZodValidationPipe(updateCategorySchema)) body: UpdateCategoryDto,
+  ): ReturnType<CatalogService['updateCategory']> {
+    return this.catalogService.updateCategory(categoryId, body);
+  }
+
+  @Delete('categories/:categoryId')
+  @AdminRoles('ADMIN')
+  deleteCategory(
+    @Param('categoryId') categoryId: string,
+  ): ReturnType<CatalogService['deleteCategory']> {
+    return this.catalogService.deleteCategory(categoryId);
   }
 
   @Post('products')

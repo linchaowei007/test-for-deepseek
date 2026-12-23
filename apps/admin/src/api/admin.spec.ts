@@ -61,6 +61,64 @@ describe('adminApi.discardImages', () => {
   });
 });
 
+describe('adminApi category endpoints', () => {
+  it('lists, creates, updates and deletes categories', async () => {
+    const category = {
+      id: 'cat-1',
+      name: '水果',
+      sortOrder: 10,
+      enabled: true,
+      productCount: 2,
+      createdAt: '2026-12-23T00:00:00.000Z',
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      let data: unknown = category;
+      if (url.endsWith('/admin/categories') && !init?.method) {
+        data = [category];
+      } else if (url.endsWith('/admin/categories') && init?.method === 'POST') {
+        data = category;
+      } else if (url.endsWith('/admin/categories/cat-1') && init?.method === 'PATCH') {
+        data = { ...category, name: '新鲜水果', enabled: false };
+      } else if (url.endsWith('/admin/categories/cat-1') && init?.method === 'DELETE') {
+        data = { id: 'cat-1', name: '新鲜水果', uncategorizedProductCount: 1 };
+      }
+      return new Response(JSON.stringify({ code: 'OK', message: 'ok', data }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.listCategories()).resolves.toEqual([category]);
+    await expect(
+      adminApi.createCategory({ name: '水果', sortOrder: 10, enabled: true }),
+    ).resolves.toEqual(category);
+    await expect(
+      adminApi.updateCategory('cat-1', { name: '新鲜水果', enabled: false }),
+    ).resolves.toMatchObject({ name: '新鲜水果', enabled: false });
+    await expect(adminApi.deleteCategory('cat-1')).resolves.toEqual({
+      id: 'cat-1',
+      name: '新鲜水果',
+      uncategorizedProductCount: 1,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/categories',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: '水果', sortOrder: 10, enabled: true }) }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/categories/cat-1',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ name: '新鲜水果', enabled: false }) }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/categories/cat-1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+  });
+});
+
 describe('adminApi.getRefund', () => {
   it('loads refund detail with evidence image urls', async () => {
     const refund = {

@@ -219,6 +219,9 @@ function createFetchMock(refunds = [pendingRefund, successRefund]) {
     if (url.includes('/admin/products')) {
       return envelope([]);
     }
+    if (url.endsWith('/admin/categories')) {
+      return envelope([]);
+    }
     if (url.endsWith('/admin/orders')) {
       return envelope([]);
     }

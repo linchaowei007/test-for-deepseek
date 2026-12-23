@@ -69,10 +69,46 @@ export interface DiscardImagesResult {
   retained: string[];
 }
 
+export interface AdminCategory {
+  id: string;
+  name: string;
+  sortOrder: number;
+  enabled: boolean;
+  productCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductCategorySummary {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface CreateCategoryPayload {
+  name: string;
+  sortOrder?: number;
+  enabled?: boolean;
+}
+
+export interface UpdateCategoryPayload {
+  name?: string;
+  sortOrder?: number;
+  enabled?: boolean;
+}
+
+export interface DeleteCategoryResult {
+  id: string;
+  name: string;
+  uncategorizedProductCount: number;
+}
+
 export interface AdminProduct {
   id: string;
   name: string;
   description: string | null;
+  categoryId: string | null;
+  category: ProductCategorySummary | null;
   status: SaleStatus;
   createdAt: string;
   images: AdminProductImage[];
@@ -83,6 +119,7 @@ export interface CreateProductPayload {
   storeId: string;
   name: string;
   description?: string;
+  categoryId?: string | null;
   imageObjectKeys?: string[];
   skus: Array<{
     name: string;
@@ -95,6 +132,7 @@ export interface CreateProductPayload {
 export interface UpdateProductPayload {
   name?: string;
   description?: string;
+  categoryId?: string | null;
   status?: SaleStatus;
   imageObjectKeys?: string[];
 }
@@ -110,6 +148,8 @@ export interface UpdatedProduct {
   id: string;
   name: string;
   description: string | null;
+  categoryId: string | null;
+  category: ProductCategorySummary | null;
   status: SaleStatus;
   updatedAt: string;
   images: AdminProductImage[];
@@ -338,6 +378,30 @@ export const adminApi = {
   },
   listStores(): Promise<Store[]> {
     return request<Store[]>('/admin/stores').then((res) => res.data);
+  },
+  listCategories(): Promise<AdminCategory[]> {
+    return request<AdminCategory[]>('/admin/categories').then((res) => res.data);
+  },
+  createCategory(payload: CreateCategoryPayload): Promise<AdminCategory> {
+    return request<AdminCategory>('/admin/categories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  updateCategory(
+    categoryId: string,
+    payload: UpdateCategoryPayload,
+  ): Promise<AdminCategory> {
+    return request<AdminCategory>(`/admin/categories/${encodeURIComponent(categoryId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }).then((res) => res.data);
+  },
+  deleteCategory(categoryId: string): Promise<DeleteCategoryResult> {
+    return request<DeleteCategoryResult>(
+      `/admin/categories/${encodeURIComponent(categoryId)}`,
+      { method: 'DELETE' },
+    ).then((res) => res.data);
   },
   listProducts(storeId: string): Promise<AdminProduct[]> {
     return request<AdminProduct[]>(`/admin/products?storeId=${encodeURIComponent(storeId)}`).then(

@@ -89,18 +89,36 @@ model Store {
   @@map("stores")
 }
 
+model Category {
+  id        String    @id @default(cuid())
+  name      String
+  sortOrder Int       @default(0) @map("sort_order")
+  enabled   Boolean   @default(true)
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  products Product[]
+
+  @@index([enabled, sortOrder])
+  @@map("categories")
+}
+
 model Product {
   id          String        @id @default(cuid())
   name        String
   description String?       @db.Text
+  categoryId  String?       @map("category_id")
   status      ProductStatus @default(ON_SALE)
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
   deletedAt   DateTime?     @map("deleted_at")
 
-  skus   Sku[]
-  images ProductImage[]
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  skus     Sku[]
+  images   ProductImage[]
 
+  @@index([categoryId])
   @@map("products")
 }
 

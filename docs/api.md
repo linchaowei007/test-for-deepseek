@@ -74,11 +74,32 @@
 ]
 ```
 
-### GET /api/v1/stores/:storeId/products
+### GET /api/v1/stores/:storeId/categories
 
-查询门店在售商品（仅返回在售商品与在售 SKU，以及当前可售库存）。
+查询门店可用的启用分类，按 `sortOrder` 升序返回；已停用或软删除的分类不返回。`productCount` 为分类下在售商品数（商品在售且有至少一个在售 SKU，停用分类下商品不计入）。门店不存在返回 `404 NOT_FOUND`。
 
 响应 `data`：
+
+```json
+[
+  { "id": "cat-cuid", "name": "新鲜水果", "sortOrder": 20, "productCount": 12 }
+]
+```
+
+### GET /api/v1/stores/:storeId/products
+
+查询门店在售商品（仅返回在售商品与在售 SKU，以及当前可售库存）。停用或软删除分类下的商品不会展示；未分类商品在“全部”（不传 `categoryId`）中可见。
+
+查询参数（均可选）：
+
+| 参数 | 说明 |
+| --- | --- |
+| `categoryId` | 按启用分类筛选；传入停用/不存在分类返回空列表 |
+| `keyword` | 按商品名称或描述模糊搜索，`%`、`_`、`\` 按字面量匹配，不当作 LIKE 通配符 |
+| `page` | 页码，从 1 开始；与 `pageSize` 均不传时保持旧行为一次性返回全部商品 |
+| `pageSize` | 每页数量，1–100，默认 20（只要传了 `page` 或 `pageSize` 即启用分页） |
+
+响应 `data`（`pagination` 为新增字段，原有 `store`、`products` 字段保持兼容）：
 
 ```json
 {
@@ -96,6 +117,7 @@
       "id": "cuid",
       "name": "农夫山泉 550ml",
       "description": "天然饮用水",
+      "categoryId": "cat-cuid",
       "images": [
         {
           "id": "img-cuid",
@@ -121,7 +143,14 @@
         }
       ]
     }
-  ]
+  ],
+  "pagination": {
+    "page": 1,
+    "pageSize": 10,
+    "total": 1,
+    "totalPages": 1,
+    "hasMore": false
+  }
 }
 ```
 
@@ -456,7 +485,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | PATCH | `/api/v1/admin/accounts/:accountId` | 修改角色或启停状态：`{ role?, isActive? }`；不能停用自己或修改自己的角色 |
 | POST | `/api/v1/admin/accounts/:accountId/reset-password` | 重置指定账号密码：`{ newPassword }`，至少 8 位 |
 
-角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、商品图片上传与丢弃、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
+角色权限：`ADMIN` 可访问全部管理接口；`STAFF` 可查看门店与商品、查看和履约订单（开始拣货/配送/完成）、录入称重、收取称重补差，以及修改自己的密码。商品/SKU 新增修改、商品图片上传与丢弃、商品分类管理、库存调整、优惠券管理与发券、退款查看与处理、门店配置、顾客列表和管理员账号管理仅 `ADMIN` 可用；越权调用返回 `403 FORBIDDEN`。
 
 以下接口均需要管理员登录态 `Authorization: Bearer <admin-token>`（`POST /api/v1/admin/auth/login` 除外），角色限制见上。
 
@@ -464,9 +493,13 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | --- | --- | --- |
 | GET | `/api/v1/admin/stores` | 门店列表 |
 | PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` |
-| GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `images` 图片列表、`pricingMode`、可售库存 `stock`、已预占 `reserved`） |
-| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`imageObjectKeys?`、`skus[{name, priceCents, pricingMode?, stock}]`），`imageObjectKeys` 按数组顺序作为图片排序，第一张为封面，键必须以 `products/` 开头 |
-| PATCH | `/api/v1/admin/products/:productId` | 修改商品名称、描述、上下架状态或图片列表（`name?`、`description?`、`status?`、`imageObjectKeys?`）；`imageObjectKeys` 传空数组表示清空图片，传新顺序表示重排；键必须以 `products/` 开头，并发更新按商品行锁串行执行 |
+| GET | `/api/v1/admin/categories` | 商品分类列表（仅 `ADMIN`，含停用分类、排序 `sortOrder`、启用状态 `enabled`、未删除商品数 `productCount`） |
+| POST | `/api/v1/admin/categories` | 新增分类（仅 `ADMIN`）：`{ name, sortOrder?, enabled? }`，`sortOrder` 默认 0、`enabled` 默认 true |
+| PATCH | `/api/v1/admin/categories/:categoryId` | 修改分类名称、排序或启停状态（仅 `ADMIN`）：`{ name?, sortOrder?, enabled? }` |
+| DELETE | `/api/v1/admin/categories/:categoryId` | 删除分类（仅 `ADMIN`，软删除）：保留商品并将其 `categoryId` 置空（改为未分类），返回 `{ id, name, uncategorizedProductCount }` |
+| GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `images` 图片列表、`categoryId` / `category` 分类信息、`pricingMode`、可售库存 `stock`、已预占 `reserved`） |
+| POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`categoryId?`、`imageObjectKeys?`、`skus[{name, priceCents, pricingMode?, stock}]`），`categoryId` 可为 `null` 表示未分类；`imageObjectKeys` 按数组顺序作为图片排序，第一张为封面，键必须以 `products/` 开头 |
+| PATCH | `/api/v1/admin/products/:productId` | 修改商品名称、描述、分类、上下架状态或图片列表（`name?`、`description?`、`categoryId?`、`status?`、`imageObjectKeys?`）；`categoryId: null` 清空分类；`imageObjectKeys` 传空数组表示清空图片，传新顺序表示重排；键必须以 `products/` 开头，并发更新按商品行锁串行执行 |
 | POST | `/api/v1/admin/uploads/images` | 上传商品图片（仅 `ADMIN`）：请求体 `{ "data": "<base64 或 data URL>" }`，按文件头校验 JPEG/PNG/WebP 且不超过 2MB，返回 `{ objectKey, url, contentType, size }` |
 | DELETE | `/api/v1/admin/uploads/images` | 丢弃未保存的上传图片（仅 `ADMIN`）：请求体 `{ "objectKeys": ["products/xxx.png"] }`，最多 20 个、不可重复；仅删除未被 `product_images` 或历史订单 `order_items.product_image_url` 引用的对象，返回 `{ deleted, retained }` |
 | PATCH | `/api/v1/admin/skus/:skuId` | 修改 SKU 名称、价格（分）、计价方式（`PIECE` / `WEIGHT`）或状态（`ON_SALE` / `OFF_SALE`） |

@@ -14,6 +14,8 @@ import type {
   RefundRecord,
   ReverseGeocodeResult,
   StoreInfo,
+  StorefrontCategory,
+  StorefrontQuery,
   StorefrontResponse,
 } from './types';
 
@@ -41,10 +43,37 @@ export async function getDefaultStoreId(): Promise<string> {
   return store.id;
 }
 
-export async function getStorefront(storeId: string): Promise<StorefrontResponse> {
-  return request<StorefrontResponse>(`/stores/${encodeURIComponent(storeId)}/products`, {
-    auth: false,
-  });
+export async function getStorefront(
+  storeId: string,
+  query: StorefrontQuery = {},
+): Promise<StorefrontResponse> {
+  const params: string[] = [];
+  if (query.categoryId) {
+    params.push(`categoryId=${encodeURIComponent(query.categoryId)}`);
+  }
+  if (query.keyword) {
+    params.push(`keyword=${encodeURIComponent(query.keyword)}`);
+  }
+  if (query.page !== undefined) {
+    params.push(`page=${query.page}`);
+  }
+  if (query.pageSize !== undefined) {
+    params.push(`pageSize=${query.pageSize}`);
+  }
+  const search = params.length > 0 ? `?${params.join('&')}` : '';
+  return request<StorefrontResponse>(
+    `/stores/${encodeURIComponent(storeId)}/products${search}`,
+    { auth: false },
+  );
+}
+
+export async function listStorefrontCategories(
+  storeId: string,
+): Promise<StorefrontCategory[]> {
+  return request<StorefrontCategory[]>(
+    `/stores/${encodeURIComponent(storeId)}/categories`,
+    { auth: false },
+  );
 }
 
 export async function quoteCart(
