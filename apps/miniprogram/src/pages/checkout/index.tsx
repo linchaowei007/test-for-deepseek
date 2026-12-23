@@ -1,7 +1,7 @@
 import { Image, Text, Textarea, View } from '@tarojs/components';
 import Taro, { useDidShow } from '@tarojs/taro';
 import { useRef, useState } from 'react';
-import { formatPrice } from '@supermarket/shared';
+import { formatBusinessHours, formatPrice } from '@supermarket/shared';
 import { getErrorMessage, resolveAssetUrl } from '../../api/http';
 import { createOrder, getDefaultStore, listAddresses, listMyCoupons, mockPay, quoteCart } from '../../api/shop';
 import type { Address, MyCoupon, QuoteResponse, StoreInfo } from '../../api/types';
@@ -125,6 +125,10 @@ export default function CheckoutPage() {
     if (submitting || !store || !quote || items.length === 0) {
       return;
     }
+    if (!store.effectiveOpen) {
+      void Taro.showToast({ title: '门店已打烊，暂无法下单', icon: 'none' });
+      return;
+    }
     if (!selectedAddress) {
       void Taro.showToast({ title: '请选择收货地址', icon: 'none' });
       return;
@@ -212,6 +216,15 @@ export default function CheckoutPage() {
             </View>
           ) : null}
 
+          {store && !store.effectiveOpen ? (
+            <View className='checkout-notice'>
+              <Text>
+                门店已打烊（营业时间：
+                {formatBusinessHours(store.openTime, store.closeTime)}），当前暂无法提交订单。
+              </Text>
+            </View>
+          ) : null}
+
           <View
             className='card'
             onClick={() => void Taro.navigateTo({ url: '/pages/addresses/index?select=1' })}
@@ -247,7 +260,9 @@ export default function CheckoutPage() {
             </View>
             {store ? (
               <View className='muted'>
-                当前门店：{store.name}（{store.address}），配送范围 {store.deliveryRadiusKm} km。
+                当前门店：{store.name}（{store.address}），营业时间{' '}
+                {formatBusinessHours(store.openTime, store.closeTime)}，配送范围{' '}
+                {store.deliveryRadiusKm} km。
               </View>
             ) : null}
           </View>
@@ -380,11 +395,17 @@ export default function CheckoutPage() {
               </View>
             </View>
             <View
-              className={`btn ${!quote || submitting ? 'btn--disabled' : ''}`}
+              className={`btn ${!quote || submitting || !store?.effectiveOpen ? 'btn--disabled' : ''}`}
               style={{ flex: 1, maxWidth: '380rpx' }}
               onClick={() => void submitOrder()}
             >
-              <Text>{submitting ? '提交中...' : '提交订单并模拟支付'}</Text>
+              <Text>
+                {submitting
+                  ? '提交中...'
+                  : store && !store.effectiveOpen
+                    ? '门店已打烊'
+                    : '提交订单并模拟支付'}
+              </Text>
             </View>
           </View>
         </>
