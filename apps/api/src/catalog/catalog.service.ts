@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma, PricingMode, ProductStatus, SkuStatus } from '@prisma/client';
 import { AppError, ErrorCode, isStoreOpenAt } from '@supermarket/shared';
 import { decodeImageUpload } from '../integrations/storage/image-upload';
@@ -7,6 +7,11 @@ import { assertSafeObjectKey } from '../integrations/storage/object-key';
 import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CACHE_NAMESPACES,
+  CacheService,
+  STOREFRONT_CACHE_TTL_SECONDS,
+} from '../redis/cache.service';
 import { StoreClock } from '../stores/store-clock';
 import { escapeLikeKeyword } from './catalog-query';
 
@@ -137,7 +142,23 @@ export class CatalogService {
     private readonly inventoryService: InventoryService,
     private readonly storageService: StorageService,
     private readonly clock: StoreClock = new StoreClock(),
+    @Optional() private readonly cache?: CacheService,
   ) {}
+
+  private productListCacheKey(storeId: string, query: StorefrontProductQuery): string {
+    const normalizedQuery = JSON.stringify([
+      query.categoryId ?? null,
+      query.keyword?.trim() || null,
+      query.page ?? null,
+      query.pageSize ?? null,
+    ]);
+    const digest = createHash('sha1').update(normalizedQuery).digest('hex');
+    return `store:${storeId}:products:${digest}`;
+  }
+
+  private async invalidateCatalogCache(): Promise<void> {
+    await this.cache?.invalidate(CACHE_NAMESPACES.catalog);
+  }
 
   private categorySummary(category: {
     id: string;
@@ -222,7 +243,7 @@ export class CatalogService {
 
   async createCategory(input: CreateCategoryInput): Promise<AdminCategoryView> {
     const name = this.normalizeCategoryName(input.name);
-    return this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM categories WHERE deleted_at IS NULL FOR UPDATE`;
       await this.ensureCategoryNameAvailable(tx, name);
       const category = await tx.category.create({
@@ -237,6 +258,8 @@ export class CatalogService {
       });
       return this.toAdminCategory(category);
     });
+    await this.invalidateCatalogCache();
+    return created;
   }
 
   async updateCategory(
@@ -244,7 +267,7 @@ export class CatalogService {
     input: UpdateCategoryInput,
   ): Promise<AdminCategoryView> {
     const name = input.name !== undefined ? this.normalizeCategoryName(input.name) : undefined;
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM categories WHERE deleted_at IS NULL FOR UPDATE`;
       const existing = await tx.category.findFirst({
         where: { id: categoryId, deletedAt: null },
@@ -269,6 +292,8 @@ export class CatalogService {
       });
       return this.toAdminCategory(category);
     });
+    await this.invalidateCatalogCache();
+    return updated;
   }
 
   async deleteCategory(categoryId: string): Promise<{
@@ -276,7 +301,7 @@ export class CatalogService {
     name: string;
     uncategorizedProductCount: number;
   }> {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM categories WHERE id = ${categoryId} FOR UPDATE`;
       const category = await tx.category.findFirst({
         where: { id: categoryId, deletedAt: null },
@@ -299,35 +324,49 @@ export class CatalogService {
         uncategorizedProductCount: updatedProducts.count,
       };
     });
+    await this.invalidateCatalogCache();
+    return result;
   }
 
   async listStorefrontCategories(storeId: string): Promise<StorefrontCategoryView[]> {
-    const store = await this.prisma.store.findFirst({
-      where: { id: storeId, deletedAt: null },
-      select: { id: true },
-    });
-    if (!store) {
-      throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
-    }
+    const loader = async (): Promise<StorefrontCategoryView[]> => {
+      const store = await this.prisma.store.findFirst({
+        where: { id: storeId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!store) {
+        throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
+      }
 
-    const categories = await this.prisma.category.findMany({
-      where: { deletedAt: null, enabled: true },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-      select: {
-        id: true,
-        name: true,
-        sortOrder: true,
-        _count: {
-          select: { products: { where: activeStorefrontProductWhere } },
+      const categories = await this.prisma.category.findMany({
+        where: { deletedAt: null, enabled: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          sortOrder: true,
+          _count: {
+            select: { products: { where: activeStorefrontProductWhere } },
+          },
         },
-      },
-    });
-    return categories.map((category) => ({
-      id: category.id,
-      name: category.name,
-      sortOrder: category.sortOrder,
-      productCount: category._count.products,
-    }));
+      });
+      return categories.map((category) => ({
+        id: category.id,
+        name: category.name,
+        sortOrder: category.sortOrder,
+        productCount: category._count.products,
+      }));
+    };
+
+    if (!this.cache) {
+      return loader();
+    }
+    return this.cache.getOrSet(
+      CACHE_NAMESPACES.catalog,
+      `store:${storeId}:categories`,
+      STOREFRONT_CACHE_TTL_SECONDS,
+      loader,
+    );
   }
 
   private toProductImages(
@@ -520,7 +559,7 @@ export class CatalogService {
   }> {
     await this.validateImageObjectKeys(input.imageObjectKeys);
 
-    return this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       const store = await tx.store.findFirst({
         where: { id: input.storeId, deletedAt: null },
         select: { id: true },
@@ -594,6 +633,8 @@ export class CatalogService {
         skus,
       };
     });
+    await this.invalidateCatalogCache();
+    return created;
   }
 
   async updateProduct(
@@ -680,6 +721,7 @@ export class CatalogService {
     for (const objectKey of removedKeys) {
       await this.cleanupOrphanImage(objectKey);
     }
+    await this.invalidateCatalogCache();
 
     return {
       id: updated.id,
@@ -712,7 +754,7 @@ export class CatalogService {
       throw new AppError(ErrorCode.NOT_FOUND, 'SKU 不存在', 404);
     }
 
-    return this.prisma.sku.update({
+    const updated = await this.prisma.sku.update({
       where: { id: skuId },
       data: input,
       select: {
@@ -724,6 +766,8 @@ export class CatalogService {
         status: true,
       },
     });
+    await this.invalidateCatalogCache();
+    return updated;
   }
 
   async listStorefrontProducts(
@@ -758,93 +802,111 @@ export class CatalogService {
     }>;
     pagination: StorefrontPagination;
   }> {
-    const store = await this.prisma.store.findFirst({
-      where: { id: storeId, deletedAt: null },
-      select: {
-        id: true,
-        name: true,
-        address: true,
-        latitude: true,
-        longitude: true,
-        isOpen: true,
-        openTime: true,
-        closeTime: true,
-        deliveryRadiusKm: true,
-      },
-    });
-    if (!store) {
-      throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
-    }
-
-    const filters: Prisma.ProductWhereInput[] = [
-      activeStorefrontProductWhere,
-      visibleStorefrontCategoryWhere,
-    ];
-    if (query.categoryId) {
-      filters.push({
-        categoryId: query.categoryId,
-        category: { is: { deletedAt: null, enabled: true } },
-      });
-    }
-    const keyword = query.keyword?.trim();
-    if (keyword) {
-      const pattern = escapeLikeKeyword(keyword);
-      filters.push({
-        OR: [
-          { name: { contains: pattern } },
-          { description: { contains: pattern } },
-        ],
-      });
-    }
-    const where: Prisma.ProductWhereInput = { AND: filters };
-
-    const paginated = query.page !== undefined || query.pageSize !== undefined;
-    const page = paginated ? (query.page ?? 1) : 1;
-    const pageSize = paginated ? (query.pageSize ?? 20) : 0;
-
-    const [total, products] = await Promise.all([
-      this.prisma.product.count({ where }),
-      this.prisma.product.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-        ...(paginated ? { skip: (page - 1) * pageSize, take: pageSize } : {}),
-        include: {
-          images: { orderBy: productImageOrderBy },
-          skus: {
-            where: { deletedAt: null, status: 'ON_SALE' },
-            orderBy: { createdAt: 'asc' },
-            include: { inventories: { where: { storeId } } },
-          },
+    const loader = async () => {
+      const store = await this.prisma.store.findFirst({
+        where: { id: storeId, deletedAt: null },
+        select: {
+          id: true,
+          name: true,
+          address: true,
+          latitude: true,
+          longitude: true,
+          isOpen: true,
+          openTime: true,
+          closeTime: true,
+          deliveryRadiusKm: true,
         },
-      }),
-    ]);
+      });
+      if (!store) {
+        throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
+      }
 
-    const effectivePageSize = paginated ? pageSize : total;
-    return {
-      store: {
-        ...store,
-        effectiveOpen: isStoreOpenAt(store, this.clock.now()),
-      },
-      products: products.map((product) => ({
-        id: product.id,
-        name: product.name,
-        description: product.description,
-        categoryId: product.categoryId,
-        images: this.toProductImages(product.images),
-        skus: product.skus.map((sku) => ({
-          id: sku.id,
-          name: sku.name,
-          priceCents: sku.priceCents,
-          pricingMode: sku.pricingMode,
-          availableStock: sku.inventories[0]?.stock ?? 0,
+      const filters: Prisma.ProductWhereInput[] = [
+        activeStorefrontProductWhere,
+        visibleStorefrontCategoryWhere,
+      ];
+      if (query.categoryId) {
+        filters.push({
+          categoryId: query.categoryId,
+          category: { is: { deletedAt: null, enabled: true } },
+        });
+      }
+      const keyword = query.keyword?.trim();
+      if (keyword) {
+        const pattern = escapeLikeKeyword(keyword);
+        filters.push({
+          OR: [
+            { name: { contains: pattern } },
+            { description: { contains: pattern } },
+          ],
+        });
+      }
+      const where: Prisma.ProductWhereInput = { AND: filters };
+
+      const paginated = query.page !== undefined || query.pageSize !== undefined;
+      const page = paginated ? (query.page ?? 1) : 1;
+      const pageSize = paginated ? (query.pageSize ?? 20) : 0;
+
+      const [total, products] = await Promise.all([
+        this.prisma.product.count({ where }),
+        this.prisma.product.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+          ...(paginated ? { skip: (page - 1) * pageSize, take: pageSize } : {}),
+          include: {
+            images: { orderBy: productImageOrderBy },
+            skus: {
+              where: { deletedAt: null, status: 'ON_SALE' },
+              orderBy: { createdAt: 'asc' },
+              include: { inventories: { where: { storeId } } },
+            },
+          },
+        }),
+      ]);
+
+      const effectivePageSize = paginated ? pageSize : total;
+      return {
+        store: {
+          ...store,
+          effectiveOpen: isStoreOpenAt(store, this.clock.now()),
+        },
+        products: products.map((product) => ({
+          id: product.id,
+          name: product.name,
+          description: product.description,
+          categoryId: product.categoryId,
+          images: this.toProductImages(product.images),
+          skus: product.skus.map((sku) => ({
+            id: sku.id,
+            name: sku.name,
+            priceCents: sku.priceCents,
+            pricingMode: sku.pricingMode,
+            availableStock: sku.inventories[0]?.stock ?? 0,
+          })),
         })),
-      })),
-      pagination: {
-        page,
-        pageSize: effectivePageSize,
-        total,
-        totalPages: total === 0 ? 0 : Math.ceil(total / effectivePageSize),
-        hasMore: paginated ? page * pageSize < total : false,
+        pagination: {
+          page,
+          pageSize: effectivePageSize,
+          total,
+          totalPages: total === 0 ? 0 : Math.ceil(total / effectivePageSize),
+          hasMore: paginated ? page * pageSize < total : false,
+        },
+      };
+    };
+
+    const result = this.cache
+      ? await this.cache.getOrSet(
+          CACHE_NAMESPACES.catalog,
+          this.productListCacheKey(storeId, query),
+          STOREFRONT_CACHE_TTL_SECONDS,
+          loader,
+        )
+      : await loader();
+    return {
+      ...result,
+      store: {
+        ...result.store,
+        effectiveOpen: isStoreOpenAt(result.store, this.clock.now()),
       },
     };
   }

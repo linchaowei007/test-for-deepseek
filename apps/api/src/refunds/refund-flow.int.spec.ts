@@ -20,6 +20,8 @@ import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service'
 import { OrdersService } from '../orders/orders.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RateLimitService } from '../redis/rate-limit.service';
+import { RedisService } from '../redis/redis.service';
 import { cleanupExpiredEvidenceUploads } from './evidence-upload-cleanup';
 import { RefundService } from './refunds.service';
 import { WeighingService } from './weighing.service';
@@ -33,6 +35,8 @@ for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../
 
 const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
+const redisService = new RedisService();
+const rateLimitService = new RateLimitService(redisService);
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
 let uploadDir = '';
@@ -77,7 +81,12 @@ beforeAll(async () => {
     couponService,
     storageService,
   );
-  refundService = new RefundService(prismaService, wechatPayService, storageService);
+  refundService = new RefundService(
+    prismaService,
+    wechatPayService,
+    storageService,
+    rateLimitService,
+  );
   weighingService = new WeighingService(prismaService, refundService, wechatPayService);
   paymentsService = new PaymentsService(
     prismaService,
@@ -195,6 +204,7 @@ afterAll(async () => {
   } else {
     process.env.WECHAT_PAY_MOCK = previousMockFlag;
   }
+  await redisService.onModuleDestroy();
   await prisma.$disconnect();
   if (uploadDir) {
     await rm(uploadDir, { recursive: true, force: true });
@@ -764,23 +774,26 @@ describe('Refund evidence images (integration)', () => {
       data: { nickname: `凭证限流用户-${suffix}` },
     });
     extraCustomerIds.push(quotaCustomer.id);
-    const limitedService = new RefundService(prismaService, wechatPayService, storageService, {
-      perMinute: 2,
-      perDay: 3,
-    });
-    const start = new Date('2026-12-19T00:00:00.000Z');
+    const limitedService = new RefundService(
+      prismaService,
+      wechatPayService,
+      storageService,
+      rateLimitService,
+      { perMinute: 2, perDay: 10 },
+    );
+    const now = new Date();
     const expiredUpload = await prisma.refundEvidenceUpload.create({
       data: {
         customerId: quotaCustomer.id,
         objectKey: 'refunds/expired-quota.png',
-        createdAt: new Date(start.getTime() - 2 * 24 * 60 * 60 * 1000),
+        createdAt: new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000),
       },
     });
 
     const first = await limitedService.uploadEvidenceImage(
       quotaCustomer.id,
       pngBuffer('quota-one').toString('base64'),
-      start,
+      now,
     );
     expect(
       await prisma.refundEvidenceUpload.findUnique({ where: { id: expiredUpload.id } }),
@@ -788,7 +801,7 @@ describe('Refund evidence images (integration)', () => {
     await limitedService.uploadEvidenceImage(
       quotaCustomer.id,
       pngBuffer('quota-two').toString('base64'),
-      new Date(start.getTime() + 1000),
+      now,
     );
     expect(first.objectKey).toMatch(/^refunds\//);
 
@@ -796,7 +809,7 @@ describe('Refund evidence images (integration)', () => {
       limitedService.uploadEvidenceImage(
         quotaCustomer.id,
         pngBuffer('quota-burst').toString('base64'),
-        new Date(start.getTime() + 2000),
+        now,
       ),
     ).rejects.toMatchObject({
       code: 'TOO_MANY_REQUESTS',
@@ -807,24 +820,41 @@ describe('Refund evidence images (integration)', () => {
       await prisma.refundEvidenceUpload.count({ where: { customerId: quotaCustomer.id } }),
     ).toBe(2);
 
+    const otherQuotaCustomer = await prisma.customer.create({
+      data: { nickname: `凭证限流隔离用户-${suffix}` },
+    });
+    extraCustomerIds.push(otherQuotaCustomer.id);
     await expect(
       limitedService.uploadEvidenceImage(
-        customerId,
+        otherQuotaCustomer.id,
         pngBuffer('quota-other-customer').toString('base64'),
-        new Date(start.getTime() + 2000),
+        now,
       ),
     ).resolves.toMatchObject({ objectKey: expect.stringMatching(/^refunds\//) });
 
-    await limitedService.uploadEvidenceImage(
-      quotaCustomer.id,
-      pngBuffer('quota-three').toString('base64'),
-      new Date(start.getTime() + 61_000),
+    const dailyCustomer = await prisma.customer.create({
+      data: { nickname: `凭证日限额用户-${suffix}` },
+    });
+    extraCustomerIds.push(dailyCustomer.id);
+    const dailyService = new RefundService(
+      prismaService,
+      wechatPayService,
+      storageService,
+      rateLimitService,
+      { perMinute: 10, perDay: 2 },
     );
+    for (let index = 0; index < 2; index += 1) {
+      await dailyService.uploadEvidenceImage(
+        dailyCustomer.id,
+        pngBuffer(`quota-daily-${index}`).toString('base64'),
+        now,
+      );
+    }
     await expect(
-      limitedService.uploadEvidenceImage(
-        quotaCustomer.id,
-        pngBuffer('quota-daily').toString('base64'),
-        new Date(start.getTime() + 122_000),
+      dailyService.uploadEvidenceImage(
+        dailyCustomer.id,
+        pngBuffer('quota-daily-over').toString('base64'),
+        now,
       ),
     ).rejects.toMatchObject({
       code: 'TOO_MANY_REQUESTS',
@@ -832,8 +862,17 @@ describe('Refund evidence images (integration)', () => {
       message: expect.stringContaining('今日'),
     });
     expect(
-      await prisma.refundEvidenceUpload.count({ where: { customerId: quotaCustomer.id } }),
-    ).toBe(3);
+      await prisma.refundEvidenceUpload.count({ where: { customerId: dailyCustomer.id } }),
+    ).toBe(2);
+
+    await Promise.all(
+      [quotaCustomer.id, otherQuotaCustomer.id, dailyCustomer.id].map((id) =>
+        redisService.client.del(
+          `supermarket:ratelimit:refund-evidence:${id}:minute`,
+          `supermarket:ratelimit:refund-evidence:${id}:day`,
+        ),
+      ),
+    );
   });
 
   it('cleans up expired evidence upload quota records globally', async () => {

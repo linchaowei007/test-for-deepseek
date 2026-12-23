@@ -1,12 +1,19 @@
 import { OrderStatus, Prisma } from '@prisma/client';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { CouponService } from '../coupons/coupon.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
+import { RateLimitService, type RateLimitWindow } from '../redis/rate-limit.service';
 import { RefundService } from '../refunds/refunds.service';
 import type { WechatCallbackDto } from './payment.schema';
+
+const MOCK_PAY_LIMIT: RateLimitWindow = {
+  name: 'minute',
+  limit: 10,
+  windowMs: 60 * 1000,
+};
 
 export interface PaymentCallbackResult {
   orderNo: string;
@@ -25,9 +32,23 @@ export class PaymentsService {
     private readonly wechatPayService: WechatPayService,
     private readonly couponService: CouponService,
     private readonly refundService: RefundService,
+    @Optional() private readonly rateLimitService?: RateLimitService,
   ) {}
 
+  private async enforceMockPayRateLimit(customerId: string): Promise<void> {
+    if (!this.rateLimitService) {
+      return;
+    }
+    const result = await this.rateLimitService.consume(`payments:mock-pay:${customerId}`, [
+      MOCK_PAY_LIMIT,
+    ]);
+    if (!result.allowed) {
+      throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '支付请求过于频繁，请稍后再试', 429);
+    }
+  }
+
   async mockPay(customerId: string, orderId: string): Promise<PaymentCallbackResult> {
+    await this.enforceMockPayRateLimit(customerId);
     if (!this.wechatPayService.isMockEnabled()) {
       throw new AppError(ErrorCode.FORBIDDEN, 'Mock 支付未开启', 403);
     }

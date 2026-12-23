@@ -1,7 +1,8 @@
 import type { Prisma } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { PrismaService } from '../prisma/prisma.service';
+import { CACHE_NAMESPACES, CacheService } from '../redis/cache.service';
 
 export interface StockItem {
   skuId: string;
@@ -10,7 +11,10 @@ export interface StockItem {
 
 @Injectable()
 export class InventoryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly cache?: CacheService,
+  ) {}
 
   async reserve(tx: Prisma.TransactionClient, storeId: string, items: StockItem[]): Promise<void> {
     const sortedItems = [...items].sort((a, b) => a.skuId.localeCompare(b.skuId));
@@ -90,11 +94,13 @@ export class InventoryService {
     });
   }
 
-  updateStock(
+  async updateStock(
     storeId: string,
     skuId: string,
     stock: number,
   ): Promise<{ stock: number; reserved: number }> {
-    return this.prisma.$transaction((tx) => this.setStock(tx, storeId, skuId, stock));
+    const result = await this.prisma.$transaction((tx) => this.setStock(tx, storeId, skuId, stock));
+    await this.cache?.invalidate(CACHE_NAMESPACES.catalog);
+    return result;
   }
 }

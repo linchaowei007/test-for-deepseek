@@ -19,6 +19,7 @@ import { StorageService } from '../integrations/storage/storage.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
+import { RateLimitService, type RateLimitWindow } from '../redis/rate-limit.service';
 import { EVIDENCE_UPLOAD_DAY_MS } from './evidence-upload-cleanup';
 import {
   refundEvidenceOrderBy,
@@ -141,9 +142,25 @@ export class RefundService {
     private readonly prisma: PrismaService,
     private readonly wechatPayService: WechatPayService,
     private readonly storageService: StorageService,
+    private readonly rateLimitService: RateLimitService,
     @Inject(REFUND_EVIDENCE_UPLOAD_QUOTA)
     private readonly evidenceUploadQuota: RefundEvidenceUploadQuota = DEFAULT_REFUND_EVIDENCE_UPLOAD_QUOTA,
   ) {}
+
+  private evidenceUploadWindows(): RateLimitWindow[] {
+    return [
+      {
+        name: 'minute',
+        limit: this.evidenceUploadQuota.perMinute,
+        windowMs: EVIDENCE_UPLOAD_MINUTE_MS,
+      },
+      {
+        name: 'day',
+        limit: this.evidenceUploadQuota.perDay,
+        windowMs: EVIDENCE_UPLOAD_DAY_MS,
+      },
+    ];
+  }
 
   async uploadEvidenceImage(
     customerId: string,
@@ -152,57 +169,47 @@ export class RefundService {
   ): Promise<UploadRefundEvidenceResult> {
     const decoded = decodeImageUpload(base64Data);
     const objectKey = `${REFUND_EVIDENCE_PREFIX}${randomUUID()}.${decoded.ext}`;
-    const uploadId = await this.reserveEvidenceUpload(customerId, objectKey, now);
+    const limiterKey = `refund-evidence:${customerId}`;
+    const windows = this.evidenceUploadWindows();
+    const limit = await this.rateLimitService.consume(limiterKey, windows);
+    if (!limit.allowed) {
+      throw new AppError(
+        ErrorCode.TOO_MANY_REQUESTS,
+        limit.exceededWindow === 'day'
+          ? '今日凭证上传次数已达上限，请明天再试'
+          : '凭证上传过于频繁，请稍后再试',
+        429,
+      );
+    }
+
+    const dayStart = new Date(now.getTime() - EVIDENCE_UPLOAD_DAY_MS);
+    let uploadId: string | null = null;
     try {
+      await this.prisma.refundEvidenceUpload.deleteMany({
+        where: { customerId, createdAt: { lt: dayStart } },
+      });
+      const upload = await this.prisma.refundEvidenceUpload.create({
+        data: { customerId, objectKey, createdAt: now },
+        select: { id: true },
+      });
+      uploadId = upload.id;
       await this.storageService.put(objectKey, decoded.data, decoded.contentType);
     } catch (error) {
-      await this.prisma.refundEvidenceUpload
-        .delete({ where: { id: uploadId } })
-        .catch(() => undefined);
+      if (uploadId) {
+        await this.prisma.refundEvidenceUpload
+          .delete({ where: { id: uploadId } })
+          .catch(() => undefined);
+      }
+      await this.rateLimitService.release(limiterKey, windows).catch(() => undefined);
       throw error;
     }
+
     return {
       objectKey,
       url: this.storageService.getPublicUrl(objectKey),
       contentType: decoded.contentType,
       size: decoded.data.length,
     };
-  }
-
-  private reserveEvidenceUpload(
-    customerId: string,
-    objectKey: string,
-    now: Date,
-  ): Promise<string> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM customers WHERE id = ${customerId} FOR UPDATE`;
-
-      const dayStart = new Date(now.getTime() - EVIDENCE_UPLOAD_DAY_MS);
-      await tx.refundEvidenceUpload.deleteMany({
-        where: { customerId, createdAt: { lt: dayStart } },
-      });
-
-      const minuteStart = new Date(now.getTime() - EVIDENCE_UPLOAD_MINUTE_MS);
-      const minuteCount = await tx.refundEvidenceUpload.count({
-        where: { customerId, createdAt: { gte: minuteStart, lte: now } },
-      });
-      if (minuteCount >= this.evidenceUploadQuota.perMinute) {
-        throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '凭证上传过于频繁，请稍后再试', 429);
-      }
-
-      const dayCount = await tx.refundEvidenceUpload.count({
-        where: { customerId, createdAt: { gte: dayStart, lte: now } },
-      });
-      if (dayCount >= this.evidenceUploadQuota.perDay) {
-        throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '今日凭证上传次数已达上限，请明天再试', 429);
-      }
-
-      const upload = await tx.refundEvidenceUpload.create({
-        data: { customerId, objectKey, createdAt: now },
-        select: { id: true },
-      });
-      return upload.id;
-    });
   }
 
   private async validateEvidenceObjectKeys(objectKeys: string[]): Promise<void> {

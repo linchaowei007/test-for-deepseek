@@ -1,5 +1,5 @@
 import { OrderStatus as PrismaOrderStatus, PricingMode, Prisma } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode, isWithinBusinessHours, type OrderStatus } from '@supermarket/shared';
 import { formatFullAddress } from '../addresses/address.util';
 import { normalizeItems } from '../cart/pricing';
@@ -8,6 +8,8 @@ import { CouponService } from '../coupons/coupon.service';
 import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { CACHE_NAMESPACES, CacheService } from '../redis/cache.service';
+import { RateLimitService, type RateLimitWindow } from '../redis/rate-limit.service';
 import {
   refundEvidenceOrderBy,
   withRefundEvidenceImageUrls,
@@ -24,6 +26,12 @@ const ADMIN_TRANSITION_REMARKS: Record<string, string> = {
   PICKING: '开始拣货',
   DELIVERING: '开始配送',
   COMPLETED: '订单完成',
+};
+
+const ORDER_CREATE_LIMIT: RateLimitWindow = {
+  name: 'minute',
+  limit: 10,
+  windowMs: 60 * 1000,
 };
 
 const orderDetailInclude = {
@@ -63,7 +71,21 @@ export class OrdersService {
     private readonly couponService: CouponService,
     private readonly storageService: StorageService,
     private readonly clock: StoreClock = new StoreClock(),
+    @Optional() private readonly rateLimitService?: RateLimitService,
+    @Optional() private readonly cache?: CacheService,
   ) {}
+
+  private async enforceOrderCreateRateLimit(customerId: string): Promise<void> {
+    if (!this.rateLimitService) {
+      return;
+    }
+    const result = await this.rateLimitService.consume(`orders:create:${customerId}`, [
+      ORDER_CREATE_LIMIT,
+    ]);
+    if (!result.allowed) {
+      throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '下单过于频繁，请稍后再试', 429);
+    }
+  }
 
   private withEvidenceImageUrls(order: OrderDetail): OrderDetailView {
     return {
@@ -81,6 +103,7 @@ export class OrdersService {
     idempotencyKey: string,
     input: CreateOrderDto,
   ): Promise<OrderDetailView> {
+    await this.enforceOrderCreateRateLimit(customerId);
     const existingOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
     if (existingOrder) {
       return this.withEvidenceImageUrls(existingOrder);
@@ -179,6 +202,7 @@ export class OrdersService {
 
         return order;
       });
+      await this.cache?.invalidate(CACHE_NAMESPACES.catalog);
       return this.withEvidenceImageUrls(order);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -250,6 +274,7 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
+    await this.cache?.invalidate(CACHE_NAMESPACES.catalog);
     return this.withEvidenceImageUrls(order);
   }
 
@@ -334,7 +359,11 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
-    return order ? this.withEvidenceImageUrls(order) : null;
+    if (!order) {
+      return null;
+    }
+    await this.cache?.invalidate(CACHE_NAMESPACES.catalog);
+    return this.withEvidenceImageUrls(order);
   }
 
   private async cancelInTransaction(

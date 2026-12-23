@@ -68,6 +68,7 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 - 迟到的微信支付回调：订单已取消/超时后到账时自动记录支付并生成 `LATE_PAYMENT` 退款单
 - 称重商品多退少补：SKU 计价方式（计件/称重，元/500g）、预估重量下单、管理端拣货录入实称、整数分差价计算、自动退差退款单与 Mock 补差收款
 - 订单详情与管理后台展示支付截止时间 `payExpireAt` 及剩余支付时间提示
+- Redis 限流与缓存：管理员登录失败锁定、售后凭证上传配额改为 Redis 原子计数，多实例共享；下单（10 次/分钟/顾客）、顾客 Mock 支付（10 次/分钟/顾客）、称重补差 Mock 收款（10 次/分钟/补差单）增加基础限流；公开门店、门店分类、门店商品列表使用 60 秒 Redis 缓存，管理端门店/分类/商品/SKU/库存写操作以及订单预占/取消/超时回补库存后主动失效
 
 ## 对象存储维护
 
@@ -112,4 +113,4 @@ pnpm --filter miniprogram dev:weapp
 pnpm lint && pnpm typecheck && pnpm test
 ```
 
-> `pnpm test` 包含库存并发集成测试，需要本地 MySQL 容器已启动并完成迁移。
+> `pnpm test` 包含库存并发与缓存集成测试，需要本地 MySQL 和 Redis 容器均已启动并完成迁移。

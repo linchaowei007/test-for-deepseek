@@ -11,6 +11,8 @@ import { LocalStorageDriver } from '../integrations/storage/local-storage.driver
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RateLimitService } from '../redis/rate-limit.service';
+import { RedisService } from '../redis/redis.service';
 import { RefundService } from '../refunds/refunds.service';
 import { StoreClock } from '../stores/store-clock';
 import { OrdersService } from './orders.service';
@@ -24,6 +26,8 @@ for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../
 
 const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
+const redisService = new RedisService();
+const rateLimitService = new RateLimitService(redisService);
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
 const storageService = new StorageService(new LocalStorageDriver());
@@ -36,7 +40,12 @@ const ordersService = new OrdersService(
   storageService,
 );
 const wechatPayService = new WechatPayService();
-const refundService = new RefundService(prismaService, wechatPayService, storageService);
+const refundService = new RefundService(
+  prismaService,
+  wechatPayService,
+  storageService,
+  rateLimitService,
+);
 const paymentsService = new PaymentsService(
   prismaService,
   wechatPayService,
@@ -124,6 +133,7 @@ afterAll(async () => {
   if (storeId) {
     await prisma.store.deleteMany({ where: { id: storeId } });
   }
+  await redisService.onModuleDestroy();
   await prisma.$disconnect();
 });
 
@@ -390,6 +400,72 @@ describe('Order fulfillment flow (integration)', () => {
         data: { isOpen: true, openTime: null, closeTime: null },
       });
       nowSpy.mockRestore();
+    }
+  });
+
+  it('rate limits order creation and mock pay per customer', async () => {
+    const limitedOrders = new OrdersService(
+      prismaService,
+      pricingService,
+      inventoryService,
+      couponService,
+      storageService,
+      new StoreClock(),
+      rateLimitService,
+    );
+    const limitedPayments = new PaymentsService(
+      prismaService,
+      wechatPayService,
+      couponService,
+      refundService,
+      rateLimitService,
+    );
+    const otherCustomer = await prisma.customer.create({
+      data: { nickname: '限流隔离用户' },
+    });
+    try {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        await expect(
+          limitedOrders.createOrder(customerId, `rate-order-${attempt}-${Date.now()}`, {
+            storeId: 'missing-store',
+            items: [{ skuId, quantity: 1 }],
+            address,
+          }),
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      await expect(
+        limitedOrders.createOrder(customerId, `rate-order-over-${Date.now()}`, {
+          storeId: 'missing-store',
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+      ).rejects.toMatchObject({
+        code: 'TOO_MANY_REQUESTS',
+        httpStatus: 429,
+        message: '下单过于频繁，请稍后再试',
+      });
+      await expect(
+        limitedOrders.createOrder(otherCustomer.id, `rate-order-other-${Date.now()}`, {
+          storeId: 'missing-store',
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        await expect(
+          limitedPayments.mockPay(customerId, `missing-order-${attempt}`),
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      await expect(limitedPayments.mockPay(customerId, 'missing-order-over')).rejects.toMatchObject(
+        {
+          code: 'TOO_MANY_REQUESTS',
+          httpStatus: 429,
+          message: '支付请求过于频繁，请稍后再试',
+        },
+      );
+    } finally {
+      await prisma.customer.delete({ where: { id: otherCustomer.id } });
     }
   });
 });

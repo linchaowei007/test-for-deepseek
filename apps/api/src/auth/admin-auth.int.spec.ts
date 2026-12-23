@@ -5,7 +5,9 @@ import { PrismaClient as PrismaClientCtor } from '@prisma/client';
 import type { ExecutionContext } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
 import { AdminAccountsService } from './admin-accounts.service';
+import { AdminLoginRateLimiter } from './admin-login-rate-limiter';
 import { ensureDefaultAdmin } from './admin-seed';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { AuthService } from './auth.service';
@@ -22,6 +24,7 @@ for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../
 
 const prisma = new PrismaClientCtor();
 const prismaService = prisma as unknown as PrismaService;
+const redisService = new RedisService();
 
 const TEST_CUSTOMER_SECRET = 'test-customer-auth-secret';
 const TEST_ADMIN_SECRET = 'test-admin-auth-secret';
@@ -92,7 +95,7 @@ beforeAll(() => {
   process.env.AUTH_SECRET = TEST_CUSTOMER_SECRET;
   process.env.ADMIN_AUTH_SECRET = TEST_ADMIN_SECRET;
   process.env.WECHAT_LOGIN_MOCK = 'true';
-  authService = new AuthService(prismaService);
+  authService = new AuthService(prismaService, new AdminLoginRateLimiter(redisService));
   accountsService = new AdminAccountsService(prismaService);
   adminGuard = new AdminAuthGuard(authService);
   customerGuard = new CustomerAuthGuard(authService);
@@ -109,6 +112,7 @@ afterAll(async () => {
   restoreEnv('ADMIN_AUTH_SECRET', originalEnv.ADMIN_AUTH_SECRET);
   restoreEnv('WECHAT_LOGIN_MOCK', originalEnv.WECHAT_LOGIN_MOCK);
   restoreEnv('NODE_ENV', originalEnv.NODE_ENV);
+  await redisService.onModuleDestroy();
   await prisma.$disconnect();
 });
 

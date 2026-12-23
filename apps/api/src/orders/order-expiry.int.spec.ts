@@ -12,6 +12,8 @@ import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service'
 import { PaymentsService } from '../payments/payments.service';
 import { OrdersService } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RateLimitService } from '../redis/rate-limit.service';
+import { RedisService } from '../redis/redis.service';
 import { RefundService } from '../refunds/refunds.service';
 import { OrderExpiryService } from './order-expiry.service';
 
@@ -24,6 +26,8 @@ for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../
 
 const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
+const redisService = new RedisService();
+const rateLimitService = new RateLimitService(redisService);
 const inventoryService = new InventoryService(prismaService);
 const couponService = new CouponService(prismaService);
 const storageService = new StorageService(new LocalStorageDriver());
@@ -36,7 +40,12 @@ const ordersService = new OrdersService(
   storageService,
 );
 const wechatPayService = new WechatPayService();
-const refundService = new RefundService(prismaService, wechatPayService, storageService);
+const refundService = new RefundService(
+  prismaService,
+  wechatPayService,
+  storageService,
+  rateLimitService,
+);
 const paymentsService = new PaymentsService(
   prismaService,
   wechatPayService,
@@ -130,6 +139,7 @@ afterAll(async () => {
   } else {
     process.env.ORDER_PAYMENT_TIMEOUT_MINUTES = previousTimeout;
   }
+  await redisService.onModuleDestroy();
   await prisma.$disconnect();
 });
 

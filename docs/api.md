@@ -27,6 +27,12 @@
 - 管理后台已移除静态 `ADMIN_TOKEN`，所有 `/api/v1/admin/*` 业务接口均校验管理员登录态；账号被禁用或软删除后已签发 token 立即失效。
 - 小程序与后台登录态分离；订单查询校验订单归属。
 
+### 限流与缓存（Redis）
+
+- 后端通过 `REDIS_URL`（本地默认 `redis://localhost:6379`）连接 Redis，限流计数与缓存均在 Redis 中维护，支持多实例部署。
+- 管理员登录失败锁定、售后凭证上传配额、下单、Mock 支付均使用 Redis 原子限流；超出限制返回 `429 TOO_MANY_REQUESTS`。
+- 公开门店列表/门店详情、门店分类列表、门店商品列表使用 60 秒 TTL 缓存；管理端修改门店、分类、商品、SKU、库存以及下单预占/取消/超时回补库存时主动使对应缓存失效。营业状态 `effectiveOpen` 每次读取时按当前时间实时计算，不使用缓存值。
+
 ## 接口列表
 
 ### GET /api/v1/health
@@ -54,11 +60,11 @@
 
 ### GET /api/v1/stores/:storeId
 
-查询门店信息（名称、地址、坐标、配送半径、营业时间与营业状态）。返回字段包括 `isOpen`（管理员手动营业开关）、`openTime` / `closeTime`（`HH:mm`，均为 `null` 表示全天营业，支持跨午夜时段）与 `effectiveOpen`（`isOpen && 当前 Asia/Shanghai 时间处于营业时段内`）。`effectiveOpen=false` 时下单返回 `409 STORE_CLOSED`。
+查询门店信息（名称、地址、坐标、配送半径、营业时间与营业状态）。返回字段包括 `isOpen`（管理员手动营业开关）、`openTime` / `closeTime`（`HH:mm`，均为 `null` 表示全天营业，支持跨午夜时段）与 `effectiveOpen`（`isOpen && 当前 Asia/Shanghai 时间处于营业时段内`）。`effectiveOpen=false` 时下单返回 `409 STORE_CLOSED`。门店基础信息使用 Redis 缓存（60 秒 TTL），管理端修改门店后缓存主动失效；`effectiveOpen` 实时计算。
 
 ### GET /api/v1/stores
 
-公开门店列表（小程序选择默认门店使用），返回非删除门店的基础信息：
+公开门店列表（小程序选择默认门店使用），返回非删除门店的基础信息（使用 Redis 缓存，管理端修改门店后失效）：
 
 ```json
 [
@@ -79,7 +85,7 @@
 
 ### GET /api/v1/stores/:storeId/categories
 
-查询门店可用的启用分类，按 `sortOrder` 升序返回；已停用或软删除的分类不返回。`productCount` 为分类下在售商品数（商品在售且有至少一个在售 SKU，停用分类下商品不计入）。门店不存在返回 `404 NOT_FOUND`。
+查询门店可用的启用分类，按 `sortOrder` 升序返回；已停用或软删除的分类不返回。`productCount` 为分类下在售商品数（商品在售且有至少一个在售 SKU，停用分类下商品不计入）。门店不存在返回 `404 NOT_FOUND`。结果使用 Redis 缓存（60 秒 TTL），管理端分类/商品/SKU/库存写操作及库存预占变化后失效。
 
 响应 `data`：
 
@@ -91,7 +97,7 @@
 
 ### GET /api/v1/stores/:storeId/products
 
-查询门店在售商品（仅返回在售商品与在售 SKU，以及当前可售库存）。停用或软删除分类下的商品不会展示；未分类商品在“全部”（不传 `categoryId`）中可见。
+查询门店在售商品（仅返回在售商品与在售 SKU，以及当前可售库存）。停用或软删除分类下的商品不会展示；未分类商品在“全部”（不传 `categoryId`）中可见。结果按门店与查询条件使用 Redis 缓存（60 秒 TTL），管理端门店/分类/商品/SKU/库存写操作及下单、取消、超时回补库存后失效。
 
 查询参数（均可选）：
 
@@ -247,7 +253,7 @@
 
 ### POST /api/v1/orders
 
-需要顾客登录态，且必须携带请求头 `Idempotency-Key`（同一顾客下幂等，重复提交返回同一订单）。
+需要顾客登录态，且必须携带请求头 `Idempotency-Key`（同一顾客下幂等，重复提交返回同一订单）。同一顾客下单接口按 1 分钟 10 次限流（Redis 固定窗口），超限返回 `429 TOO_MANY_REQUESTS`，消息为「下单过于频繁，请稍后再试」。
 
 请求体：
 
@@ -357,7 +363,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 
 ### POST /api/v1/payments/wechat/mock-pay
 
-需要顾客登录态，仅 `WECHAT_PAY_MOCK=true` 时可用。小程序模拟支付入口：服务端校验订单归属后，以订单应付金额 `totalCents - discountCents` 构造支付载荷，使用 Mock 密钥签名并复用支付回调逻辑完成支付（同时核销优惠券）；同一订单重复调用幂等返回原交易结果。
+需要顾客登录态，仅 `WECHAT_PAY_MOCK=true` 时可用。小程序模拟支付入口：服务端校验订单归属后，以订单应付金额 `totalCents - discountCents` 构造支付载荷，使用 Mock 密钥签名并复用支付回调逻辑完成支付（同时核销优惠券）；同一订单重复调用幂等返回原交易结果。同一顾客按 1 分钟 10 次限流，超限返回 `429 TOO_MANY_REQUESTS`，消息为「支付请求过于频繁，请稍后再试」。
 
 请求体：
 
@@ -379,7 +385,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${orderNo}|${transactionId}|${amountCen
 { "data": "data:image/png;base64,..." }
 ```
 
-服务端复用对象存储抽象，将图片保存到 `refunds/<uuid>.<ext>`；按文件头魔数校验仅支持 JPEG / PNG / WebP，单张不超过 2MB，其他类型或超限返回 `400 VALIDATION_ERROR`。每次成功上传会记录到 `refund_evidence_uploads` 并按顾客限流：同一顾客 1 分钟内最多 10 次、24 小时内最多 50 次，超限返回 `429 TOO_MANY_REQUESTS`（图片校验失败不消耗配额），被拒绝的请求不会写入存储。响应 `data`：`{ objectKey, url, contentType, size }`。
+服务端复用对象存储抽象，将图片保存到 `refunds/<uuid>.<ext>`；按文件头魔数校验仅支持 JPEG / PNG / WebP，单张不超过 2MB，其他类型或超限返回 `400 VALIDATION_ERROR`。按顾客限流：同一顾客 1 分钟内最多 10 次、24 小时内最多 50 次，由 Redis 原子计数（分钟/日窗口）执行，超限返回 `429 TOO_MANY_REQUESTS`（图片校验失败不消耗配额，存储写入失败会回滚配额），被拒绝的请求不会写入存储。`refund_evidence_uploads` 继续记录上传历史用于审计与过期清理。响应 `data`：`{ objectKey, url, contentType, size }`。
 
 #### POST /api/v1/orders/:orderId/refunds
 
@@ -466,7 +472,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 }
 ```
 
-用户名不存在、密码错误、账号被禁用或已软删除统一返回 `401 UNAUTHORIZED`，消息均为「用户名或密码错误」，避免枚举账号；用户名不存在时也会执行一次固定的 scrypt 假哈希校验，避免通过响应耗时枚举账号。连续登录失败 5 次（按用户名 + 来源 IP 计数，15 分钟窗口）后返回 `429 TOO_MANY_REQUESTS`，消息为「登录失败次数过多，请稍后再试」，成功登录会清空失败计数。角色取值为 `ADMIN` / `STAFF`。初始管理员由 `pnpm --filter api db:seed` 根据环境变量 `ADMIN_SEED_USERNAME`、`ADMIN_SEED_PASSWORD` 幂等创建（开发环境默认 `admin` / `dev-admin-password`，生产环境必须显式配置且首次登录后修改密码）。
+用户名不存在、密码错误、账号被禁用或已软删除统一返回 `401 UNAUTHORIZED`，消息均为「用户名或密码错误」，避免枚举账号；用户名不存在时也会执行一次固定的 scrypt 假哈希校验，避免通过响应耗时枚举账号。连续登录失败 5 次（按用户名 + 来源 IP 计数，15 分钟窗口）后返回 `429 TOO_MANY_REQUESTS`，消息为「登录失败次数过多，请稍后再试」，成功登录会清空失败计数。失败计数与锁定状态保存在 Redis，多实例共享。角色取值为 `ADMIN` / `STAFF`。初始管理员由 `pnpm --filter api db:seed` 根据环境变量 `ADMIN_SEED_USERNAME`、`ADMIN_SEED_PASSWORD` 幂等创建（开发环境默认 `admin` / `dev-admin-password`，生产环境必须显式配置且首次登录后修改密码）。
 
 ### GET /api/v1/admin/auth/me
 
@@ -514,7 +520,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | GET | `/api/v1/admin/orders/:orderId` | 订单详情（含商品、状态日志、支付记录、优惠券快照） |
 | POST | `/api/v1/admin/orders/:orderId/transition` | 订单履约流转，请求体 `{ "toStatus": "PICKING" \| "DELIVERING" \| "COMPLETED" }` |
 | POST | `/api/v1/admin/orders/:orderId/items/:itemId/weight` | 拣货中录入称重商品实际重量，请求体 `{ "actualWeightGrams": 400 }`，返回预估/实际小计、差价、退差退款单或补差单 |
-| POST | `/api/v1/admin/supplements/:chargeId/mock-pay` | 本地 Mock 收取称重补差（`WECHAT_PAY_MOCK=true`），幂等返回补差单 |
+| POST | `/api/v1/admin/supplements/:chargeId/mock-pay` | 本地 Mock 收取称重补差（`WECHAT_PAY_MOCK=true`），幂等返回补差单；同一补差单按 1 分钟 10 次限流，超限返回 `429 TOO_MANY_REQUESTS` |
 | GET | `/api/v1/admin/refunds?status=PENDING` | 退款单列表（`status` 可选 `PENDING` / `SUCCESS` / `FAILED`），含订单号、订单状态及凭证图片 `evidenceImages`（含 `url`） |
 | GET | `/api/v1/admin/refunds/:refundId` | 退款单详情（含订单摘要与凭证图片 `evidenceImages`），不存在返回 `404 NOT_FOUND` |
 | POST | `/api/v1/admin/refunds` | 管理端发起并立即处理退款：`{ orderId, amountCents, reason? }` |
@@ -533,7 +539,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - 管理端上传使用 base64 JSON（`POST /api/v1/admin/uploads/images`），服务端按文件头识别 JPEG/PNG/WebP，拒绝其他类型和超过 2MB 的文件；不引入 multipart 依赖。`imageObjectKeys` 最多 9 张、不可重复，必须以 `products/` 开头且指向已上传存在的对象；`DELETE /api/v1/admin/uploads/images` 同样只接受 `products/` 开头的键。
 - 管理后台取消新增/编辑商品弹窗或移除尚未保存的新上传图片时，会调用 `DELETE /api/v1/admin/uploads/images` 立即丢弃未被引用的对象；若对象已被商品或历史订单引用则保留并在 `retained` 返回。服务中断等原因遗留的孤儿文件可用 `pnpm --filter api storage:cleanup-orphans -- --dry-run` 预览、再用 `pnpm --filter api storage:cleanup-orphans` 清理：仅删除早于保留时长（默认 1440 分钟，可用 `--min-age-minutes=60` 或环境变量 `ORPHAN_UPLOAD_MIN_AGE_MINUTES` 覆盖）且未被 `product_images`、历史订单快照或 `refund_evidence_images` 引用的本地图片文件。
 - 商品图片更新在事务内先对商品行加 `SELECT ... FOR UPDATE` 锁并重新读取当前图片，再做删除/重建，并发更新会串行执行，避免唯一约束冲突；被移除图片的孤儿对象清理在事务提交后执行。
-- 售后凭证上传配额表 `refund_evidence_uploads` 仅用于统计最近 1 分钟与 1 天的上传次数：每次上传会清理该顾客早于 1 天的历史记录，也可用 `pnpm --filter api refunds:cleanup-evidence-uploads -- --dry-run` 预览并清理全局过期记录（默认保留 24 小时，可用 `--retention-hours=24` 调整）。分类名称因软删除不建唯一索引，改为应用层事务内串行校验；已软删除分类的名称可以重新使用。
+- 售后凭证上传配额由 Redis 原子计数（1 分钟/24 小时窗口）执行，`refund_evidence_uploads` 保留上传历史用于审计：每次上传会清理该顾客早于 1 天的历史记录，也可用 `pnpm --filter api refunds:cleanup-evidence-uploads -- --dry-run` 预览并清理全局过期记录（默认保留 24 小时，可用 `--retention-hours=24` 调整）。分类名称因软删除不建唯一索引，改为应用层事务内串行校验；已软删除分类的名称可以重新使用。
 - 下单时 `OrderItem.productImageUrl` 保存商品主图快照。商品移除或更换图片时，若对象仍被任一历史订单引用则保留对象文件，历史订单图片继续可访问；未被引用的对象文件会被清理。
 - 从本地存储切换到 COS：先配置 `STORAGE_DRIVER=cos` 及 `COS_*`（建议先备份数据库与 `STORAGE_LOCAL_DIR` 目录），执行 `pnpm --filter api storage:migrate -- --dry-run` 预览，再执行 `pnpm --filter api storage:migrate` 完成一次性迁移。脚本会把本地 `STORAGE_LOCAL_DIR`（默认 `apps/api/var/uploads`）中的图片上传到 COS（已存在对象跳过），并把订单明细中仍指向 `/api/v1/uploads/...` 的快照 URL 回填为 COS 公开 URL；`product_images` 只保存 `objectKey`，切换驱动后自动使用新 URL。脚本可重复执行（幂等）；本地缺失文件会列入 `missingObjects`、对应订单快照保持原 URL 不变，并以非零退出码提示。
 

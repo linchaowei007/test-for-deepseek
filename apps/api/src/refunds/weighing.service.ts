@@ -5,11 +5,18 @@ import {
   RefundType,
   SupplementStatus,
 } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode, calculateWeightPriceCents } from '@supermarket/shared';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RateLimitService, type RateLimitWindow } from '../redis/rate-limit.service';
 import { RefundService, type RefundResult } from './refunds.service';
+
+const SUPPLEMENT_MOCK_PAY_LIMIT: RateLimitWindow = {
+  name: 'minute',
+  limit: 10,
+  windowMs: 60 * 1000,
+};
 
 export interface SupplementChargeView {
   id: string;
@@ -56,6 +63,7 @@ export class WeighingService {
     private readonly prisma: PrismaService,
     private readonly refundService: RefundService,
     private readonly wechatPayService: WechatPayService,
+    @Optional() private readonly rateLimitService?: RateLimitService,
   ) {}
 
   async recordActualWeight(
@@ -191,6 +199,14 @@ export class WeighingService {
     chargeId: string,
     now: Date = new Date(),
   ): Promise<SupplementChargeView & { idempotent: boolean }> {
+    if (this.rateLimitService) {
+      const result = await this.rateLimitService.consume(`supplements:mock-pay:${chargeId}`, [
+        SUPPLEMENT_MOCK_PAY_LIMIT,
+      ]);
+      if (!result.allowed) {
+        throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '支付请求过于频繁，请稍后再试', 429);
+      }
+    }
     if (!this.wechatPayService.isMockEnabled()) {
       throw new AppError(ErrorCode.FORBIDDEN, 'Mock 支付未开启', 403);
     }

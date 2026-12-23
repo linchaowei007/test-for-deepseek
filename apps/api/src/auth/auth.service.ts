@@ -31,9 +31,11 @@ export class AuthService {
     'ADMIN_AUTH_SECRET',
     'dev-admin-auth-secret-change-me',
   );
-  private readonly adminLoginLimiter = new AdminLoginRateLimiter();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly adminLoginLimiter: AdminLoginRateLimiter,
+  ) {}
 
   async devLogin(nickname?: string): Promise<{
     token: string;
@@ -64,7 +66,7 @@ export class AuthService {
   ): Promise<AdminLoginResult> {
     const normalizedUsername = username.trim();
     const limiterKey = `${clientIp}|${normalizedUsername}`;
-    if (this.adminLoginLimiter.getRetryAfterMs(limiterKey) !== null) {
+    if ((await this.adminLoginLimiter.getRetryAfterMs(limiterKey)) !== null) {
       throw new AppError(ErrorCode.TOO_MANY_REQUESTS, ADMIN_LOGIN_RATE_LIMIT_ERROR, 429);
     }
 
@@ -78,10 +80,10 @@ export class AuthService {
       !admin.isActive ||
       !passwordMatches
     ) {
-      this.adminLoginLimiter.recordFailure(limiterKey);
+      await this.adminLoginLimiter.recordFailure(limiterKey);
       throw new AppError(ErrorCode.UNAUTHORIZED, ADMIN_LOGIN_ERROR, 401);
     }
-    this.adminLoginLimiter.reset(limiterKey);
+    await this.adminLoginLimiter.reset(limiterKey);
 
     const exp = Date.now() + ADMIN_TOKEN_TTL_MS;
     return {

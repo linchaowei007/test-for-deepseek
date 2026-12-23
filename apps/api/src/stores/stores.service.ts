@@ -1,6 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode, isStoreOpenAt, isValidBusinessTime } from '@supermarket/shared';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CACHE_NAMESPACES,
+  CacheService,
+  STOREFRONT_CACHE_TTL_SECONDS,
+} from '../redis/cache.service';
 import { StoreClock } from './store-clock';
 
 export interface UpdateStoreInput {
@@ -25,6 +30,8 @@ export interface PublicStoreView extends StoreHoursFields {
   deliveryRadiusKm: number;
   effectiveOpen: boolean;
 }
+
+type PublicStoreRecord = Omit<PublicStoreView, 'effectiveOpen'>;
 
 const publicStoreSelect = {
   id: true,
@@ -69,6 +76,7 @@ export class StoresService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly clock: StoreClock = new StoreClock(),
+    @Optional() private readonly cache?: CacheService,
   ) {}
 
   private withEffectiveOpen<T extends StoreHoursFields>(store: T): T & { effectiveOpen: boolean } {
@@ -78,12 +86,23 @@ export class StoresService {
     };
   }
 
-  async listPublicStores(): Promise<PublicStoreView[]> {
-    const stores = await this.prisma.store.findMany({
+  private loadPublicStores(): Promise<PublicStoreRecord[]> {
+    return this.prisma.store.findMany({
       where: { deletedAt: null },
       orderBy: { createdAt: 'asc' },
       select: publicStoreSelect,
     });
+  }
+
+  async listPublicStores(): Promise<PublicStoreView[]> {
+    const stores = this.cache
+      ? await this.cache.getOrSet(
+          CACHE_NAMESPACES.stores,
+          'list',
+          STOREFRONT_CACHE_TTL_SECONDS,
+          () => this.loadPublicStores(),
+        )
+      : await this.loadPublicStores();
     return stores.map((store) => this.withEffectiveOpen(store));
   }
 
@@ -111,7 +130,7 @@ export class StoresService {
     return stores.map((store) => this.withEffectiveOpen(store));
   }
 
-  async getStore(storeId: string): Promise<PublicStoreView> {
+  private async loadStore(storeId: string): Promise<PublicStoreRecord> {
     const store = await this.prisma.store.findFirst({
       where: { id: storeId, deletedAt: null },
       select: publicStoreSelect,
@@ -119,6 +138,18 @@ export class StoresService {
     if (!store) {
       throw new AppError(ErrorCode.NOT_FOUND, '门店不存在', 404);
     }
+    return store;
+  }
+
+  async getStore(storeId: string): Promise<PublicStoreView> {
+    const store = this.cache
+      ? await this.cache.getOrSet(
+          CACHE_NAMESPACES.stores,
+          `item:${storeId}`,
+          STOREFRONT_CACHE_TTL_SECONDS,
+          () => this.loadStore(storeId),
+        )
+      : await this.loadStore(storeId);
     return this.withEffectiveOpen(store);
   }
 
@@ -137,6 +168,8 @@ export class StoresService {
       data: input,
       select: publicStoreSelect,
     });
+    await this.cache?.invalidate(CACHE_NAMESPACES.stores);
+    await this.cache?.invalidate(CACHE_NAMESPACES.catalog);
     return this.withEffectiveOpen(store);
   }
 }
