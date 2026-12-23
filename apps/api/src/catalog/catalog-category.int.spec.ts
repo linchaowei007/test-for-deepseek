@@ -20,6 +20,7 @@ for (const candidate of [resolve(process.cwd(), '.env'), resolve(__dirname, '../
 const prisma = new PrismaClient();
 const prismaService = prisma as unknown as PrismaService;
 const inventoryService = new InventoryService(prismaService);
+const testRunSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 let uploadDir = '';
 let catalogService: CatalogService;
@@ -68,7 +69,7 @@ beforeAll(async () => {
     new StorageService(new LocalStorageDriver(uploadDir)),
   );
 
-  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const suffix = testRunSuffix;
   const store = await prisma.store.create({
     data: {
       name: `分类测试门店-${suffix}`,
@@ -166,6 +167,11 @@ afterAll(async () => {
     });
     await prisma.category.deleteMany({ where: { id: { in: categoryIds } } });
   }
+  await prisma.product.updateMany({
+    where: { category: { name: { contains: testRunSuffix } } },
+    data: { categoryId: null },
+  });
+  await prisma.category.deleteMany({ where: { name: { contains: testRunSuffix } } });
   if (storeId) {
     await prisma.store.deleteMany({ where: { id: storeId } });
   }
@@ -404,6 +410,69 @@ describe('admin category management', () => {
     });
     expect(storefront.products.map((entry) => entry.id)).toEqual([product.id]);
     expect(storefront.products[0]?.categoryId).toBeNull();
+  });
+
+  it('rejects duplicate active category names on create and update', async () => {
+    const baseName = `重名校验分类-${testRunSuffix}`;
+    const first = await catalogService.createCategory({ name: baseName });
+    categoryIds.push(first.id);
+
+    await expect(
+      catalogService.createCategory({ name: baseName }),
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      httpStatus: 409,
+      message: expect.stringContaining('分类名称已存在'),
+    });
+    await expect(
+      catalogService.createCategory({ name: `  ${baseName}  ` }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', httpStatus: 409 });
+
+    const caseName = `UniqueSnack${testRunSuffix}`;
+    const caseVariant = await catalogService.createCategory({ name: caseName });
+    categoryIds.push(caseVariant.id);
+    await expect(
+      catalogService.createCategory({ name: caseName.toLowerCase() }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', httpStatus: 409 });
+
+    const second = await catalogService.createCategory({
+      name: `待重命名分类-${testRunSuffix}`,
+    });
+    categoryIds.push(second.id);
+    await expect(
+      catalogService.updateCategory(second.id, { name: baseName }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', httpStatus: 409 });
+    await expect(
+      catalogService.updateCategory(first.id, { name: baseName, sortOrder: 5 }),
+    ).resolves.toMatchObject({ name: baseName, sortOrder: 5 });
+
+    const reusableName = `可复用分类名-${testRunSuffix}`;
+    const deleted = await catalogService.createCategory({ name: reusableName });
+    categoryIds.push(deleted.id);
+    await catalogService.deleteCategory(deleted.id);
+    const reused = await catalogService.createCategory({ name: reusableName });
+    categoryIds.push(reused.id);
+    expect(reused.name).toBe(reusableName);
+  });
+
+  it('serializes concurrent creates with the same category name', async () => {
+    const concurrentName = `并发重名分类-${testRunSuffix}`;
+    const results = await Promise.allSettled([
+      catalogService.createCategory({ name: concurrentName }),
+      catalogService.createCategory({ name: concurrentName }),
+    ]);
+
+    const fulfilled = results.filter((result) => result.status === 'fulfilled');
+    const rejected = results.filter((result) => result.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toMatchObject({
+      status: 'rejected',
+      reason: expect.objectContaining({ code: 'CONFLICT', httpStatus: 409 }),
+    });
+    if (fulfilled[0]?.status === 'fulfilled') {
+      categoryIds.push(fulfilled[0].value.id);
+    }
   });
 
   it('assigns and clears product categories through updateProduct', async () => {

@@ -494,8 +494,8 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | GET | `/api/v1/admin/stores` | 门店列表 |
 | PATCH | `/api/v1/admin/stores/:storeId` | 修改营业状态 `isOpen` / 配送半径 `deliveryRadiusKm` |
 | GET | `/api/v1/admin/categories` | 商品分类列表（仅 `ADMIN`，含停用分类、排序 `sortOrder`、启用状态 `enabled`、未删除商品数 `productCount`） |
-| POST | `/api/v1/admin/categories` | 新增分类（仅 `ADMIN`）：`{ name, sortOrder?, enabled? }`，`sortOrder` 默认 0、`enabled` 默认 true |
-| PATCH | `/api/v1/admin/categories/:categoryId` | 修改分类名称、排序或启停状态（仅 `ADMIN`）：`{ name?, sortOrder?, enabled? }` |
+| POST | `/api/v1/admin/categories` | 新增分类（仅 `ADMIN`）：`{ name, sortOrder?, enabled? }`，`sortOrder` 默认 0、`enabled` 默认 true；启用中的分类名称不可重复（忽略首尾空格与大小写），重名返回 `409 CONFLICT` |
+| PATCH | `/api/v1/admin/categories/:categoryId` | 修改分类名称、排序或启停状态（仅 `ADMIN`）：`{ name?, sortOrder?, enabled? }`；改名与其他启用分类重名返回 `409 CONFLICT` |
 | DELETE | `/api/v1/admin/categories/:categoryId` | 删除分类（仅 `ADMIN`，软删除）：保留商品并将其 `categoryId` 置空（改为未分类），返回 `{ id, name, uncategorizedProductCount }` |
 | GET | `/api/v1/admin/products?storeId=xxx` | 商品与 SKU 列表（含 `images` 图片列表、`categoryId` / `category` 分类信息、`pricingMode`、可售库存 `stock`、已预占 `reserved`） |
 | POST | `/api/v1/admin/products` | 新增商品及 SKU（`name`、`description?`、`categoryId?`、`imageObjectKeys?`、`skus[{name, priceCents, pricingMode?, stock}]`），`categoryId` 可为 `null` 表示未分类；`imageObjectKeys` 按数组顺序作为图片排序，第一张为封面，键必须以 `products/` 开头 |
@@ -527,6 +527,7 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - 管理端上传使用 base64 JSON（`POST /api/v1/admin/uploads/images`），服务端按文件头识别 JPEG/PNG/WebP，拒绝其他类型和超过 2MB 的文件；不引入 multipart 依赖。`imageObjectKeys` 最多 9 张、不可重复，必须以 `products/` 开头且指向已上传存在的对象；`DELETE /api/v1/admin/uploads/images` 同样只接受 `products/` 开头的键。
 - 管理后台取消新增/编辑商品弹窗或移除尚未保存的新上传图片时，会调用 `DELETE /api/v1/admin/uploads/images` 立即丢弃未被引用的对象；若对象已被商品或历史订单引用则保留并在 `retained` 返回。服务中断等原因遗留的孤儿文件可用 `pnpm --filter api storage:cleanup-orphans -- --dry-run` 预览、再用 `pnpm --filter api storage:cleanup-orphans` 清理：仅删除早于保留时长（默认 1440 分钟，可用 `--min-age-minutes=60` 或环境变量 `ORPHAN_UPLOAD_MIN_AGE_MINUTES` 覆盖）且未被 `product_images`、历史订单快照或 `refund_evidence_images` 引用的本地图片文件。
 - 商品图片更新在事务内先对商品行加 `SELECT ... FOR UPDATE` 锁并重新读取当前图片，再做删除/重建，并发更新会串行执行，避免唯一约束冲突；被移除图片的孤儿对象清理在事务提交后执行。
+- 售后凭证上传配额表 `refund_evidence_uploads` 仅用于统计最近 1 分钟与 1 天的上传次数：每次上传会清理该顾客早于 1 天的历史记录，也可用 `pnpm --filter api refunds:cleanup-evidence-uploads -- --dry-run` 预览并清理全局过期记录（默认保留 24 小时，可用 `--retention-hours=24` 调整）。分类名称因软删除不建唯一索引，改为应用层事务内串行校验；已软删除分类的名称可以重新使用。
 - 下单时 `OrderItem.productImageUrl` 保存商品主图快照。商品移除或更换图片时，若对象仍被任一历史订单引用则保留对象文件，历史订单图片继续可访问；未被引用的对象文件会被清理。
 - 从本地存储切换到 COS：先配置 `STORAGE_DRIVER=cos` 及 `COS_*`（建议先备份数据库与 `STORAGE_LOCAL_DIR` 目录），执行 `pnpm --filter api storage:migrate -- --dry-run` 预览，再执行 `pnpm --filter api storage:migrate` 完成一次性迁移。脚本会把本地 `STORAGE_LOCAL_DIR`（默认 `apps/api/var/uploads`）中的图片上传到 COS（已存在对象跳过），并把订单明细中仍指向 `/api/v1/uploads/...` 的快照 URL 回填为 COS 公开 URL；`product_images` 只保存 `objectKey`，切换驱动后自动使用新 URL。脚本可重复执行（幂等）；本地缺失文件会列入 `missingObjects`、对应订单快照保持原 URL 不变，并以非零退出码提示。
 

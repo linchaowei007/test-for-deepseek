@@ -165,6 +165,33 @@ export class CatalogService {
     };
   }
 
+  private normalizeCategoryName(name: string): string {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, '分类名称不能为空', 400);
+    }
+    return trimmed;
+  }
+
+  private async ensureCategoryNameAvailable(
+    tx: Prisma.TransactionClient,
+    name: string,
+    excludeCategoryId?: string,
+  ): Promise<void> {
+    // 软删除记录不参与重名校验，因此无法用唯一索引约束，只能串行化应用层校验。
+    const duplicate = await tx.category.findFirst({
+      where: {
+        name,
+        deletedAt: null,
+        ...(excludeCategoryId ? { id: { not: excludeCategoryId } } : {}),
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new AppError(ErrorCode.CONFLICT, '分类名称已存在', 409);
+    }
+  }
+
   private async lockAssignableCategory(
     tx: Prisma.TransactionClient,
     categoryId: string,
@@ -192,25 +219,31 @@ export class CatalogService {
   }
 
   async createCategory(input: CreateCategoryInput): Promise<AdminCategoryView> {
-    const category = await this.prisma.category.create({
-      data: {
-        name: input.name,
-        sortOrder: input.sortOrder ?? 0,
-        enabled: input.enabled ?? true,
-      },
-      include: {
-        _count: { select: { products: { where: { deletedAt: null } } } },
-      },
+    const name = this.normalizeCategoryName(input.name);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM categories WHERE deleted_at IS NULL FOR UPDATE`;
+      await this.ensureCategoryNameAvailable(tx, name);
+      const category = await tx.category.create({
+        data: {
+          name,
+          sortOrder: input.sortOrder ?? 0,
+          enabled: input.enabled ?? true,
+        },
+        include: {
+          _count: { select: { products: { where: { deletedAt: null } } } },
+        },
+      });
+      return this.toAdminCategory(category);
     });
-    return this.toAdminCategory(category);
   }
 
   async updateCategory(
     categoryId: string,
     input: UpdateCategoryInput,
   ): Promise<AdminCategoryView> {
+    const name = input.name !== undefined ? this.normalizeCategoryName(input.name) : undefined;
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM categories WHERE id = ${categoryId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM categories WHERE deleted_at IS NULL FOR UPDATE`;
       const existing = await tx.category.findFirst({
         where: { id: categoryId, deletedAt: null },
         select: { id: true },
@@ -218,10 +251,13 @@ export class CatalogService {
       if (!existing) {
         throw new AppError(ErrorCode.NOT_FOUND, '分类不存在', 404);
       }
+      if (name !== undefined) {
+        await this.ensureCategoryNameAvailable(tx, name, categoryId);
+      }
       const category = await tx.category.update({
         where: { id: categoryId },
         data: {
-          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(name !== undefined ? { name } : {}),
           ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         },

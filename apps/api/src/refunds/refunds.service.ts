@@ -19,6 +19,7 @@ import { StorageService } from '../integrations/storage/storage.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
+import { EVIDENCE_UPLOAD_DAY_MS } from './evidence-upload-cleanup';
 import {
   refundEvidenceOrderBy,
   toRefundEvidenceImageViews,
@@ -33,7 +34,6 @@ import type {
 
 const REFUND_EVIDENCE_PREFIX = 'refunds/';
 const EVIDENCE_UPLOAD_MINUTE_MS = 60 * 1000;
-const EVIDENCE_UPLOAD_DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface RefundEvidenceUploadQuota {
   perMinute: number;
@@ -177,6 +177,11 @@ export class RefundService {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM customers WHERE id = ${customerId} FOR UPDATE`;
 
+      const dayStart = new Date(now.getTime() - EVIDENCE_UPLOAD_DAY_MS);
+      await tx.refundEvidenceUpload.deleteMany({
+        where: { customerId, createdAt: { lt: dayStart } },
+      });
+
       const minuteStart = new Date(now.getTime() - EVIDENCE_UPLOAD_MINUTE_MS);
       const minuteCount = await tx.refundEvidenceUpload.count({
         where: { customerId, createdAt: { gte: minuteStart, lte: now } },
@@ -185,7 +190,6 @@ export class RefundService {
         throw new AppError(ErrorCode.TOO_MANY_REQUESTS, '凭证上传过于频繁，请稍后再试', 429);
       }
 
-      const dayStart = new Date(now.getTime() - EVIDENCE_UPLOAD_DAY_MS);
       const dayCount = await tx.refundEvidenceUpload.count({
         where: { customerId, createdAt: { gte: dayStart, lte: now } },
       });

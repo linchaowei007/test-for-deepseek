@@ -20,6 +20,7 @@ import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service'
 import { OrdersService } from '../orders/orders.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { cleanupExpiredEvidenceUploads } from './evidence-upload-cleanup';
 import { RefundService } from './refunds.service';
 import { WeighingService } from './weighing.service';
 
@@ -768,12 +769,22 @@ describe('Refund evidence images (integration)', () => {
       perDay: 3,
     });
     const start = new Date('2026-12-19T00:00:00.000Z');
+    const expiredUpload = await prisma.refundEvidenceUpload.create({
+      data: {
+        customerId: quotaCustomer.id,
+        objectKey: 'refunds/expired-quota.png',
+        createdAt: new Date(start.getTime() - 2 * 24 * 60 * 60 * 1000),
+      },
+    });
 
     const first = await limitedService.uploadEvidenceImage(
       quotaCustomer.id,
       pngBuffer('quota-one').toString('base64'),
       start,
     );
+    expect(
+      await prisma.refundEvidenceUpload.findUnique({ where: { id: expiredUpload.id } }),
+    ).toBeNull();
     await limitedService.uploadEvidenceImage(
       quotaCustomer.id,
       pngBuffer('quota-two').toString('base64'),
@@ -823,6 +834,55 @@ describe('Refund evidence images (integration)', () => {
     expect(
       await prisma.refundEvidenceUpload.count({ where: { customerId: quotaCustomer.id } }),
     ).toBe(3);
+  });
+
+  it('cleans up expired evidence upload quota records globally', async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const cleanupCustomer = await prisma.customer.create({
+      data: { nickname: `配额清理用户-${suffix}` },
+    });
+    extraCustomerIds.push(cleanupCustomer.id);
+    const expired = await prisma.refundEvidenceUpload.create({
+      data: {
+        customerId: cleanupCustomer.id,
+        objectKey: `refunds/expired-${suffix}.png`,
+        createdAt: new Date('2000-01-01T00:00:00.000Z'),
+      },
+    });
+    const retained = await prisma.refundEvidenceUpload.create({
+      data: {
+        customerId: cleanupCustomer.id,
+        objectKey: `refunds/retained-${suffix}.png`,
+        createdAt: new Date('2000-01-02T12:00:00.000Z'),
+      },
+    });
+
+    const summary = await cleanupExpiredEvidenceUploads(prisma, {
+      now: new Date('2000-01-03T00:00:00.000Z'),
+    });
+
+    expect(summary).toMatchObject({
+      deleted: expect.any(Number),
+      cutoff: '2000-01-02T00:00:00.000Z',
+      dryRun: false,
+    });
+    expect(summary.deleted).toBeGreaterThanOrEqual(1);
+    expect(
+      await prisma.refundEvidenceUpload.findUnique({ where: { id: expired.id } }),
+    ).toBeNull();
+    expect(
+      await prisma.refundEvidenceUpload.findUnique({ where: { id: retained.id } }),
+    ).not.toBeNull();
+
+    const dryRun = await cleanupExpiredEvidenceUploads(prisma, {
+      now: new Date('2000-01-04T00:00:00.000Z'),
+      dryRun: true,
+    });
+    expect(dryRun.dryRun).toBe(true);
+    expect(dryRun.deleted).toBeGreaterThanOrEqual(1);
+    expect(
+      await prisma.refundEvidenceUpload.findUnique({ where: { id: retained.id } }),
+    ).not.toBeNull();
   });
 });
 
