@@ -468,4 +468,77 @@ describe('Order fulfillment flow (integration)', () => {
       await prisma.customer.delete({ where: { id: otherCustomer.id } });
     }
   });
+
+  it('does not consume order quota on idempotent retries', async () => {
+    const limitedOrders = new OrdersService(
+      prismaService,
+      pricingService,
+      inventoryService,
+      couponService,
+      storageService,
+      new StoreClock(),
+      rateLimitService,
+    );
+    const idempotentCustomer = await prisma.customer.create({
+      data: { nickname: '幂等限流用户' },
+    });
+    const idempotencyKey = `idempotent-rate-${Date.now()}`;
+    let orderId: string | null = null;
+    try {
+      const [first, concurrentReplay] = await Promise.all([
+        limitedOrders.createOrder(idempotentCustomer.id, idempotencyKey, {
+          storeId,
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+        limitedOrders.createOrder(idempotentCustomer.id, idempotencyKey, {
+          storeId,
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+      ]);
+      orderId = first.id;
+      expect(concurrentReplay.id).toBe(first.id);
+
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const replay = await limitedOrders.createOrder(idempotentCustomer.id, idempotencyKey, {
+          storeId,
+          items: [{ skuId, quantity: 1 }],
+          address,
+        });
+        expect(replay.id).toBe(first.id);
+      }
+
+      const counterKey = `supermarket:ratelimit:orders:create:${idempotentCustomer.id}:minute`;
+      expect(await redisService.client.get(counterKey)).toBe('1');
+
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        await expect(
+          limitedOrders.createOrder(idempotentCustomer.id, `idem-new-${attempt}-${Date.now()}`, {
+            storeId: 'missing-store',
+            items: [{ skuId, quantity: 1 }],
+            address,
+          }),
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      await expect(
+        limitedOrders.createOrder(idempotentCustomer.id, `idem-new-over-${Date.now()}`, {
+          storeId: 'missing-store',
+          items: [{ skuId, quantity: 1 }],
+          address,
+        }),
+      ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS', httpStatus: 429 });
+    } finally {
+      if (orderId) {
+        await ordersService.cancelOrder(idempotentCustomer.id, orderId).catch(() => undefined);
+        await prisma.orderStatusLog.deleteMany({ where: { orderId } });
+        await prisma.orderItem.deleteMany({ where: { orderId } });
+        await prisma.order.deleteMany({ where: { id: orderId } });
+      }
+      await prisma.customer.deleteMany({ where: { id: idempotentCustomer.id } });
+      await redisService.client.del(
+        `supermarket:ratelimit:orders:create:${idempotentCustomer.id}:minute`,
+      );
+    }
+  });
 });

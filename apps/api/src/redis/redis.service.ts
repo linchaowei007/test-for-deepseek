@@ -9,6 +9,8 @@ export function resolveRedisUrl(): string {
 
 export function createRedisClient(url: string = resolveRedisUrl()): Redis {
   return new Redis(url, {
+    connectTimeout: 2000,
+    commandTimeout: 2000,
     maxRetriesPerRequest: 2,
     enableReadyCheck: true,
   });
@@ -27,7 +29,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
-    await this.client.ping();
+    const pong = await this.ping(5000);
+    if (pong !== 'PONG') {
+      throw new Error(`Unexpected Redis ping response: ${pong}`);
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -50,7 +55,19 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.incr(key);
   }
 
-  ping(): Promise<string> {
-    return this.client.ping();
+  async ping(timeoutMs: number = 2000): Promise<string> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.client.ping(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Redis ping timeout')), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 }

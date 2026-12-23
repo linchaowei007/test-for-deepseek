@@ -87,6 +87,15 @@ export class OrdersService {
     }
   }
 
+  private async releaseOrderCreateRateLimit(customerId: string): Promise<void> {
+    if (!this.rateLimitService) {
+      return;
+    }
+    await this.rateLimitService
+      .release(`orders:create:${customerId}`, [ORDER_CREATE_LIMIT])
+      .catch(() => undefined);
+  }
+
   private withEvidenceImageUrls(order: OrderDetail): OrderDetailView {
     return {
       ...order,
@@ -103,11 +112,11 @@ export class OrdersService {
     idempotencyKey: string,
     input: CreateOrderDto,
   ): Promise<OrderDetailView> {
-    await this.enforceOrderCreateRateLimit(customerId);
     const existingOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
     if (existingOrder) {
       return this.withEvidenceImageUrls(existingOrder);
     }
+    await this.enforceOrderCreateRateLimit(customerId);
 
     try {
       const order = await this.prisma.$transaction(async (tx) => {
@@ -208,6 +217,7 @@ export class OrdersService {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const duplicatedOrder = await this.findByCustomerAndKey(customerId, idempotencyKey);
         if (duplicatedOrder) {
+          await this.releaseOrderCreateRateLimit(customerId);
           return this.withEvidenceImageUrls(duplicatedOrder);
         }
       }

@@ -37,7 +37,7 @@
 
 ### GET /api/v1/health
 
-健康检查。响应 `data`：`{ "status": "ok" }`。
+健康检查，实时探测 Redis 连通性。Redis 正常时响应 `data`：`{ "status": "ok", "redis": "ok" }`；Redis 不可用时返回 `503`，响应 `code` 为 `INTERNAL_ERROR`，消息为「Redis 不可用」。生产部署应将此接口作为存活/就绪探针。
 
 ### POST /api/v1/auth/dev-login
 
@@ -253,7 +253,7 @@
 
 ### POST /api/v1/orders
 
-需要顾客登录态，且必须携带请求头 `Idempotency-Key`（同一顾客下幂等，重复提交返回同一订单）。同一顾客下单接口按 1 分钟 10 次限流（Redis 固定窗口），超限返回 `429 TOO_MANY_REQUESTS`，消息为「下单过于频繁，请稍后再试」。
+需要顾客登录态，且必须携带请求头 `Idempotency-Key`（同一顾客下幂等，重复提交返回同一订单）。同一顾客下单接口按 1 分钟 10 次限流（Redis 固定窗口），超限返回 `429 TOO_MANY_REQUESTS`，消息为「下单过于频繁，请稍后再试」。幂等命中（含并发重复提交）不消耗下单配额，仅新建订单计数。
 
 请求体：
 
