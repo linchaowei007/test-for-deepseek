@@ -37,7 +37,7 @@
 
 ### GET /api/v1/health
 
-健康检查，实时探测 Redis 连通性。Redis 正常时响应 `data`：`{ "status": "ok", "redis": "ok" }`；Redis 不可用时返回 `503`，响应 `code` 为 `INTERNAL_ERROR`，消息为「Redis 不可用」。生产部署应将此接口作为存活/就绪探针。
+健康检查，实时探测 Redis 连通性并执行 MySQL `SELECT 1`。全部正常时响应 `data`：`{ "status": "ok", "redis": "ok", "database": "ok" }`；Redis 不可用时返回 `503`，消息为「Redis 不可用」；MySQL 不可用时返回 `503`，消息为「数据库不可用」。生产部署应将此接口作为存活/就绪探针。
 
 ### POST /api/v1/auth/dev-login
 
@@ -549,8 +549,8 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 ### 云打印拣货单与同城配送 Mock
 
 - 适配层位于 `apps/api/src/integrations/cloud-print/` 与 `apps/api/src/integrations/delivery/`，分别由 `CLOUD_PRINT_MOCK=true`、`DELIVERY_MOCK=true` 开启本地 Mock；未开启时调用返回 `501 CLOUD_PRINT_FAILED` / `501 DELIVERY_FAILED`，本地开发在 `.env` 中默认开启。
-- `POST /api/v1/admin/orders/:orderId/picking-slip/print`（`ADMIN` / `STAFF`）：仅 `PICKING` 状态订单可打印，其他状态返回 `409 INVALID_ORDER_STATUS`。首次打印将 `pickingSlipPrintedAt` 记为打印时间、`pickingSlipReprintCount` 保持 `0`；之后每次打印更新时间并递增重打次数。返回的 `print` 包含 `provider`、`jobId`、`printedAt`、`isReprint`、`printCount`（第几次打印）与 `reprintCount`，`slip` 为门店、订单、收货人与商品明细快照；并发打印在订单行锁内串行计数。云打印失败时不会写入打印时间或重打次数。
-- 管理端点击“发货”即调用 `POST /api/v1/admin/orders/:orderId/transition`（`toStatus = DELIVERING`）：在订单行锁事务内校验状态、待处理退款与称重记录后调用配送适配层，生成 `deliveryProvider`（Mock 为 `DELIVERY_MOCK`）、`deliveryOrderId`、`waybillNo`（Mock 形如 `MOCK` + 时间戳 + 随机串）、`courierName`、`courierPhone`、`deliveryRequestedAt`，与订单状态更新、状态日志一起提交。并发重复发货仅一次成功，其余返回 `409 INVALID_ORDER_STATUS`；配送下单失败时整个事务回滚，订单保持 `PICKING` 且不产生运单号。
-- 管理端订单列表与详情展示打印时间/重打次数、运单号与骑手信息；拣货单打印后弹窗展示云打印任务号与拣货单内容。顾客端 `GET /api/v1/orders/:orderId` 返回同一组配送字段，小程序订单详情展示骑手、运单号、配送方式与发货时间。
+- `POST /api/v1/admin/orders/:orderId/picking-slip/print`（`ADMIN` / `STAFF`）：仅 `PICKING` 状态订单可打印，其他状态返回 `409 INVALID_ORDER_STATUS`。首次打印将 `pickingSlipPrintedAt` 记为打印时间、`pickingSlipReprintCount` 保持 `0`；之后每次打印更新时间并递增重打次数。返回的 `print` 包含 `provider`、`jobId`、`printedAt`、`isReprint`、`printCount`（第几次打印）与 `reprintCount`，`slip` 为门店、订单、收货人与商品明细快照。云打印适配层调用在数据库事务外执行，以 `picking-slip:<orderNo>:<printCount>` 作为幂等键；事务内仅对订单行加锁并用 `pickingSlipPrintedAt`、`pickingSlipReprintCount` 条件更新，并发打印冲突时自动重试，保证重打次数不丢失。云打印失败时不会写入打印时间或重打次数。
+- 管理端点击“发货”即调用 `POST /api/v1/admin/orders/:orderId/transition`（`toStatus = DELIVERING`）：先校验状态、待处理退款与称重记录，再在事务外调用配送适配层（以订单号 `orderNo` 作为幂等键，超时重试复用同一配送单，避免遗留重复配送单）；随后在短事务内对订单行加锁并复核状态，写入 `deliveryProvider`（Mock 为 `DELIVERY_MOCK`）、`deliveryOrderId`、`waybillNo`（Mock 形如 `MOCK` + 幂等键哈希前 16 位）、`courierName`、`courierPhone`、`deliveryRequestedAt` 以及状态日志。并发重复发货仅一次成功，其余返回 `409 INVALID_ORDER_STATUS`；配送下单失败时订单保持 `PICKING` 且不产生运单号，管理端提示「发货失败：<原因>」。
+- Mock 适配层使用注入的 `StoreClock` 生成打印/下单时间，并按幂等键缓存结果：相同幂等键重复调用返回同一任务号/运单号与时间。管理端订单列表与详情展示打印时间/重打次数、运单号与骑手信息；拣货单打印后弹窗展示云打印任务号与拣货单内容。顾客端 `GET /api/v1/orders/:orderId` 返回同一组配送字段，小程序订单详情展示骑手、运单号、配送方式与发货时间。
 
 订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。部分退款、驳回退款、退款失败回调恢复订单状态时，订单进度日志备注使用中文状态名（如「拣货中」「已支付」），不展示英文状态枚举。

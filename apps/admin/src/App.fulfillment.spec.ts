@@ -187,7 +187,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountOrdersTab(): Promise<{
+async function mountOrdersTab(
+  options: { failDelivery?: boolean } = {},
+): Promise<{
   order: ReturnType<typeof makeOrder>;
   fetchMock: ReturnType<typeof vi.fn>;
 }> {
@@ -256,6 +258,16 @@ async function mountOrdersTab(): Promise<{
     if (url.endsWith('/admin/orders/order-1/transition') && method === 'POST') {
       if (body.toStatus !== 'DELIVERING') {
         throw new Error(`Unexpected transition: ${body.toStatus}`);
+      }
+      if (options.failDelivery) {
+        return new Response(
+          JSON.stringify({
+            code: 'DELIVERY_FAILED',
+            message: '同城配送服务未配置',
+            data: null,
+          }),
+          { status: 501, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       order.status = 'DELIVERING';
       order.deliveryProvider = 'DELIVERY_MOCK';
@@ -346,5 +358,19 @@ describe('admin order fulfillment with cloud print and delivery mock', () => {
     expect(row.textContent).toContain('配送中');
     expect(row.textContent).toContain('MOCK20261225120000ABC123');
     expect(row.textContent).toContain('Mock 骑手 01 / 13800000001');
+  });
+
+  it('shows a clear error message when delivery dispatch fails', async () => {
+    await mountOrdersTab({ failDelivery: true });
+
+    findButton(findOrderRow(), '发货').click();
+    await waitFor(() => document.body.textContent?.includes('发货失败：同城配送服务未配置'));
+
+    const message = [...document.querySelectorAll<HTMLElement>('.el-message')].find((element) =>
+      element.textContent?.includes('发货失败'),
+    );
+    expect(message?.textContent).toContain('发货失败：同城配送服务未配置');
+    expect(findOrderRow().textContent).toContain('拣货中');
+    expect(findOrderRow().textContent).not.toContain('MOCK20261225120000ABC123');
   });
 });

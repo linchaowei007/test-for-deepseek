@@ -149,11 +149,16 @@ async function submitStoreConfig(): Promise<void> {
   }
 }
 
-function showError(error: unknown, fallback: string): void {
+function showError(error: unknown, fallback: string, prefix?: string): void {
   if (!currentAdmin.value && !getAdminToken()) {
     return;
   }
-  ElMessage.error(error instanceof Error ? error.message : fallback);
+  const detail = error instanceof Error && error.message ? error.message : fallback;
+  ElMessage.error({
+    message: prefix ? `${prefix}：${detail}` : detail,
+    duration: prefix ? 5000 : undefined,
+    showClose: Boolean(prefix),
+  });
 }
 
 async function loadStores(): Promise<void> {
@@ -1043,7 +1048,7 @@ async function printPickingSlip(order: Pick<AdminOrder, 'id'>): Promise<void> {
       await loadOrderDetail(order.id);
     }
   } catch (error) {
-    showError(error, '打印拣货单失败');
+    showError(error, '请稍后重试', '打印拣货单失败');
   } finally {
     printingOrderId.value = '';
   }
@@ -1079,7 +1084,11 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
       await loadOrderDetail(order.id);
     }
   } catch (error) {
-    showError(error, '订单状态更新失败');
+    if (action.toStatus === 'DELIVERING') {
+      showError(error, '请稍后重试', '发货失败');
+    } else {
+      showError(error, '订单状态更新失败');
+    }
   } finally {
     transitioningId.value = '';
   }

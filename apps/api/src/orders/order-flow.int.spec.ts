@@ -6,6 +6,8 @@ import { AppError } from '@supermarket/shared';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { CloudPrintService } from '../integrations/cloud-print/cloud-print.service';
+import { DeliveryService } from '../integrations/delivery/delivery.service';
 import { StorageService } from '../integrations/storage/storage.service';
 import { LocalStorageDriver } from '../integrations/storage/local-storage.driver';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
@@ -200,7 +202,7 @@ describe('Order fulfillment flow (integration)', () => {
       courierName: expect.stringMatching(/^Mock 骑手 \d{2}$/),
       courierPhone: expect.stringMatching(/^1380000\d{4}$/),
     });
-    expect(delivering.waybillNo).toMatch(/^MOCK\d{14}[0-9A-F]{6}$/);
+    expect(delivering.waybillNo).toMatch(/^MOCK[0-9A-F]{16}$/);
     expect(delivering.deliveryRequestedAt).toBeInstanceOf(Date);
     const customerView = await ordersService.getOrder(customerId, order.id);
     expect(customerView).toMatchObject({
@@ -290,6 +292,27 @@ describe('Order fulfillment flow (integration)', () => {
     ).rejects.toMatchObject({ code: 'INVALID_ORDER_STATUS' });
   });
 
+  it('serializes concurrent picking slip prints without losing reprint counts', async () => {
+    const order = await createPendingOrder('picking-slip-concurrent');
+    await paymentsService.mockPay(customerId, order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+
+    const results = await Promise.all([
+      ordersService.printPickingSlipForAdmin(order.id),
+      ordersService.printPickingSlipForAdmin(order.id),
+    ]);
+
+    expect(results.map((result) => result.print.jobId).sort()).toEqual([
+      `mock-print-${order.orderNo}-1`,
+      `mock-print-${order.orderNo}-2`,
+    ]);
+    expect(results.map((result) => result.print.reprintCount).sort()).toEqual([0, 1]);
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(stored.status).toBe(OrderStatus.PICKING);
+    expect(stored.pickingSlipReprintCount).toBe(1);
+    expect(stored.pickingSlipPrintedAt).not.toBeNull();
+  });
+
   it('does not record a print when the cloud print mock is disabled', async () => {
     const order = await createPendingOrder('picking-slip-disabled');
     await paymentsService.mockPay(customerId, order.id);
@@ -356,6 +379,37 @@ describe('Order fulfillment flow (integration)', () => {
     expect(stored.statusLogs.map((log) => log.toStatus)).not.toContain(
       OrderStatus.DELIVERING,
     );
+  });
+
+  it('passes orderNo as the delivery idempotency key', async () => {
+    const order = await createPendingOrder('delivery-idempotency-key');
+    await paymentsService.mockPay(customerId, order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+    const deliveryService = new DeliveryService();
+    const createSpy = vi.spyOn(deliveryService, 'createDeliveryOrder');
+    const serviceWithDelivery = new OrdersService(
+      prismaService,
+      pricingService,
+      inventoryService,
+      couponService,
+      storageService,
+      new StoreClock(),
+      undefined,
+      undefined,
+      new CloudPrintService(),
+      deliveryService,
+    );
+
+    const delivering = await serviceWithDelivery.transitionOrderForAdmin(order.id, 'DELIVERING');
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: order.orderNo,
+        orderNo: order.orderNo,
+      }),
+    );
+    expect(delivering.waybillNo).toMatch(/^MOCK[0-9A-F]{16}$/);
   });
 
   it('creates only one waybill when shipping is requested concurrently', async () => {

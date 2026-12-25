@@ -1,8 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
+import { StoreClock } from '../../stores/store-clock';
 
 export interface CreateDeliveryOrderInput {
+  idempotencyKey: string;
   orderNo: string;
   store: {
     name: string;
@@ -48,20 +50,12 @@ function hashOrderNo(orderNo: string): number {
   return hash;
 }
 
-function formatUtcStamp(date: Date): string {
-  const pad = (value: number): string => String(value).padStart(2, '0');
-  return [
-    date.getUTCFullYear(),
-    pad(date.getUTCMonth() + 1),
-    pad(date.getUTCDate()),
-    pad(date.getUTCHours()),
-    pad(date.getUTCMinutes()),
-    pad(date.getUTCSeconds()),
-  ].join('');
-}
-
 @Injectable()
 export class DeliveryService {
+  private readonly mockOrders = new Map<string, CreateDeliveryOrderResult>();
+
+  constructor(private readonly clock: StoreClock = new StoreClock()) {}
+
   isMockEnabled(): boolean {
     return process.env.DELIVERY_MOCK === 'true';
   }
@@ -71,15 +65,25 @@ export class DeliveryService {
       throw new AppError(ErrorCode.DELIVERY_FAILED, '同城配送服务未配置', 501);
     }
 
-    const now = new Date();
+    const existing = this.mockOrders.get(input.idempotencyKey);
+    if (existing) {
+      return existing;
+    }
     const courier = MOCK_COURIERS[hashOrderNo(input.orderNo) % MOCK_COURIERS.length]!;
-    return {
+    const waybillSuffix = createHash('sha256')
+      .update(input.idempotencyKey)
+      .digest('hex')
+      .slice(0, 16)
+      .toUpperCase();
+    const result: CreateDeliveryOrderResult = {
       provider: 'DELIVERY_MOCK',
       providerOrderId: `mock-delivery-${input.orderNo}`,
-      waybillNo: `MOCK${formatUtcStamp(now)}${randomBytes(3).toString('hex').toUpperCase()}`,
+      waybillNo: `MOCK${waybillSuffix}`,
       courierName: courier.name,
       courierPhone: courier.phone,
-      requestedAt: now,
+      requestedAt: this.clock.now(),
     };
+    this.mockOrders.set(input.idempotencyKey, result);
+    return result;
   }
 }

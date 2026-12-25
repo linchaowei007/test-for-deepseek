@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StoreClock } from '../../stores/store-clock';
 import { DeliveryService, type CreateDeliveryOrderInput } from './delivery.service';
 
 const originalMockFlag = process.env.DELIVERY_MOCK;
 
 const deliveryInput: CreateDeliveryOrderInput = {
+  idempotencyKey: '202612250001',
   orderNo: '202612250001',
   store: {
     name: '本地超市演示店',
@@ -29,19 +31,37 @@ describe('DeliveryService (mock)', () => {
     }
   });
 
-  it('creates a mock delivery order with waybill and courier info', async () => {
+  it('uses the injected clock and returns an idempotent mock delivery order', async () => {
     process.env.DELIVERY_MOCK = 'true';
-    const service = new DeliveryService();
+    const fixedNow = new Date('2026-12-25T04:10:00.000Z');
+    const later = new Date('2026-12-25T04:15:00.000Z');
+    const clock = new StoreClock();
+    const nowSpy = vi.spyOn(clock, 'now').mockReturnValue(fixedNow);
+    const service = new DeliveryService(clock);
 
     expect(service.isMockEnabled()).toBe(true);
-    const result = await service.createDeliveryOrder(deliveryInput);
+    const first = await service.createDeliveryOrder(deliveryInput);
 
-    expect(result.provider).toBe('DELIVERY_MOCK');
-    expect(result.providerOrderId).toBe('mock-delivery-202612250001');
-    expect(result.waybillNo).toMatch(/^MOCK\d{14}[0-9A-F]{6}$/);
-    expect(result.courierName).toMatch(/^Mock 骑手 \d{2}$/);
-    expect(result.courierPhone).toMatch(/^1380000\d{4}$/);
-    expect(result.requestedAt).toBeInstanceOf(Date);
+    expect(first).toMatchObject({
+      provider: 'DELIVERY_MOCK',
+      providerOrderId: 'mock-delivery-202612250001',
+      waybillNo: expect.stringMatching(/^MOCK[0-9A-F]{16}$/),
+      courierName: expect.stringMatching(/^Mock 骑手 \d{2}$/),
+      courierPhone: expect.stringMatching(/^1380000\d{4}$/),
+      requestedAt: fixedNow,
+    });
+
+    nowSpy.mockReturnValue(later);
+    const retried = await service.createDeliveryOrder(deliveryInput);
+    expect(retried).toEqual(first);
+
+    const otherOrder = await service.createDeliveryOrder({
+      ...deliveryInput,
+      idempotencyKey: '202612250002',
+      orderNo: '202612250002',
+    });
+    expect(otherOrder.waybillNo).not.toBe(first.waybillNo);
+    expect(otherOrder.requestedAt).toBe(later);
   });
 
   it('assigns a stable mock courier for the same order', async () => {

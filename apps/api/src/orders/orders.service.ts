@@ -8,7 +8,7 @@ import { CouponService } from '../coupons/coupon.service';
 import { CloudPrintService } from '../integrations/cloud-print/cloud-print.service';
 import {
   DeliveryService,
-  type CreateDeliveryOrderResult,
+  type CreateDeliveryOrderInput,
 } from '../integrations/delivery/delivery.service';
 import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -55,9 +55,15 @@ const pickingSlipOrderInclude = {
   items: { orderBy: { createdAt: 'asc' as const } },
 } satisfies Prisma.OrderInclude;
 
+const MAX_PICKING_SLIP_PRINT_ATTEMPTS = 5;
+
 type OrderDetail = Prisma.OrderGetPayload<{ include: typeof orderDetailInclude }>;
 type OrderDetailRefund = OrderDetail['refundOrders'][number];
 type PickingSlipOrder = Prisma.OrderGetPayload<{ include: typeof pickingSlipOrderInclude }>;
+type FulfillmentValidationDb = Pick<
+  Prisma.TransactionClient,
+  'refundOrder' | 'orderItem' | 'supplementCharge'
+>;
 
 export interface PickingSlipItem {
   productName: string;
@@ -547,28 +553,15 @@ export class OrdersService {
   }
 
   async printPickingSlipForAdmin(orderId: string): Promise<PickingSlipPrintResult> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
-      const order = await tx.order.findFirst({
-        where: { id: orderId, deletedAt: null },
-        include: pickingSlipOrderInclude,
-      });
-      if (!order) {
-        throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
-      }
-      if (order.status !== PrismaOrderStatus.PICKING) {
-        throw new AppError(
-          ErrorCode.INVALID_ORDER_STATUS,
-          '仅拣货中的订单可打印拣货单',
-          409,
-        );
-      }
-
+    for (let attempt = 0; attempt < MAX_PICKING_SLIP_PRINT_ATTEMPTS; attempt += 1) {
+      const order = await this.loadOrderForPickingSlip(orderId);
       const isReprint = order.pickingSlipPrintedAt !== null;
       const reprintCount = order.pickingSlipReprintCount + (isReprint ? 1 : 0);
       const printCount = reprintCount + 1;
       const slip = buildPickingSlip(order);
+      // 云打印调用放在事务外，避免网络耗时占用订单行锁；以订单号+打印序号保证重试幂等。
       const printed = await this.cloudPrintService.printPickingSlip({
+        idempotencyKey: `picking-slip:${order.orderNo}:${printCount}`,
         orderNo: order.orderNo,
         storeName: order.store.name,
         printCount,
@@ -576,20 +569,54 @@ export class OrdersService {
         content: buildPickingSlipContent(slip),
       });
 
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          pickingSlipPrintedAt: printed.printedAt,
-          pickingSlipReprintCount: reprintCount,
-        },
+      const finalized = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+        const current = await tx.order.findFirst({
+          where: { id: orderId, deletedAt: null },
+          select: {
+            id: true,
+            status: true,
+            pickingSlipPrintedAt: true,
+            pickingSlipReprintCount: true,
+          },
+        });
+        if (!current) {
+          throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+        }
+        if (current.status !== PrismaOrderStatus.PICKING) {
+          throw new AppError(
+            ErrorCode.INVALID_ORDER_STATUS,
+            '仅拣货中的订单可打印拣货单',
+            409,
+          );
+        }
+
+        const updated = await tx.order.updateMany({
+          where: {
+            id: orderId,
+            status: PrismaOrderStatus.PICKING,
+            pickingSlipPrintedAt: order.pickingSlipPrintedAt,
+            pickingSlipReprintCount: order.pickingSlipReprintCount,
+          },
+          data: {
+            pickingSlipPrintedAt: printed.printedAt,
+            pickingSlipReprintCount: reprintCount,
+          },
+        });
+        if (updated.count !== 1) {
+          return null;
+        }
+        return tx.order.findUniqueOrThrow({
+          where: { id: order.id },
+          include: orderDetailInclude,
+        });
       });
-      const updated = await tx.order.findUniqueOrThrow({
-        where: { id: order.id },
-        include: orderDetailInclude,
-      });
+      if (!finalized) {
+        continue;
+      }
 
       return {
-        order: this.withEvidenceImageUrls(updated),
+        order: this.withEvidenceImageUrls(finalized),
         slip,
         print: {
           provider: printed.provider,
@@ -600,7 +627,8 @@ export class OrdersService {
           reprintCount,
         },
       };
-    });
+    }
+    throw new AppError(ErrorCode.CONFLICT, '拣货单打印状态已变化，请重试', 409);
   }
 
   async transitionOrderForAdmin(
@@ -608,93 +636,25 @@ export class OrdersService {
     toStatus: 'PICKING' | 'DELIVERING' | 'COMPLETED',
   ): Promise<OrderDetailView> {
     const targetStatus = toStatus as PrismaOrderStatus;
+    if (targetStatus === PrismaOrderStatus.DELIVERING) {
+      return this.shipOrderForAdmin(orderId);
+    }
+
     const order = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
       const order = await tx.order.findFirst({
         where: { id: orderId, deletedAt: null },
-        include: pickingSlipOrderInclude,
       });
       if (!order) {
         throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
       }
 
       OrderStateMachine.assertAdminTransition(order.status, targetStatus);
-
-      const pendingRefundCount = await tx.refundOrder.count({
-        where: { orderId: order.id, status: 'PENDING' },
-      });
-      if (pendingRefundCount > 0) {
-        throw new AppError(ErrorCode.CONFLICT, '订单存在待处理退款，暂不能流转履约状态', 409);
-      }
-
-      if (targetStatus === PrismaOrderStatus.DELIVERING) {
-        const unweighedItem = await tx.orderItem.findFirst({
-          where: {
-            orderId: order.id,
-            pricingMode: PricingMode.WEIGHT,
-            actualWeightGrams: null,
-          },
-          select: { id: true },
-        });
-        if (unweighedItem) {
-          throw new AppError(
-            ErrorCode.INVALID_WEIGHT_RECORD,
-            '称重商品尚未录入实际重量，无法出库配送',
-            409,
-          );
-        }
-        const pendingSupplement = await tx.supplementCharge.count({
-          where: { orderId: order.id, status: 'PENDING_PAYMENT' },
-        });
-        if (pendingSupplement > 0) {
-          throw new AppError(
-            ErrorCode.INVALID_WEIGHT_RECORD,
-            '存在未收取的称重补差，请先完成收款',
-            409,
-          );
-        }
-      }
-
-      let delivery: CreateDeliveryOrderResult | null = null;
-      if (targetStatus === PrismaOrderStatus.DELIVERING) {
-        // 在行锁事务内下单，保证并发发货只生成一个运单，失败时状态与配送信息一起回滚。
-        delivery = await this.deliveryService.createDeliveryOrder({
-          orderNo: order.orderNo,
-          store: {
-            name: order.store.name,
-            address: order.store.address,
-            latitude: order.store.latitude,
-            longitude: order.store.longitude,
-          },
-          receiverName: order.receiverName,
-          receiverPhone: order.receiverPhone,
-          addressDetail: order.addressDetail,
-          latitude: order.latitude,
-          longitude: order.longitude,
-          remark: order.remark,
-          items: order.items.map((item) => ({
-            productName: item.productName,
-            skuName: item.skuName,
-            quantity: item.quantity,
-          })),
-        });
-      }
+      await this.assertFulfillmentChecks(tx, order.id, targetStatus);
 
       const updated = await tx.order.updateMany({
         where: { id: order.id, status: order.status },
-        data: {
-          status: targetStatus,
-          ...(delivery
-            ? {
-                deliveryProvider: delivery.provider,
-                deliveryOrderId: delivery.providerOrderId,
-                waybillNo: delivery.waybillNo,
-                courierName: delivery.courierName,
-                courierPhone: delivery.courierPhone,
-                deliveryRequestedAt: delivery.requestedAt,
-              }
-            : {}),
-        },
+        data: { status: targetStatus },
       });
       if (updated.count !== 1) {
         throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
@@ -715,6 +675,151 @@ export class OrdersService {
       });
     });
     return this.withEvidenceImageUrls(order);
+  }
+
+  private async shipOrderForAdmin(orderId: string): Promise<OrderDetailView> {
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, deletedAt: null },
+      include: pickingSlipOrderInclude,
+    });
+    if (!order) {
+      throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+    }
+    OrderStateMachine.assertAdminTransition(order.status, PrismaOrderStatus.DELIVERING);
+    await this.assertFulfillmentChecks(this.prisma, order.id, PrismaOrderStatus.DELIVERING);
+
+    // 配送下单在事务外执行，并以订单号作为幂等键；重试复用同一配送单，不重复占锁。
+    const delivery = await this.deliveryService.createDeliveryOrder(
+      this.buildDeliveryInput(order),
+    );
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+      const current = await tx.order.findFirst({
+        where: { id: orderId, deletedAt: null },
+      });
+      if (!current) {
+        throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+      }
+
+      OrderStateMachine.assertAdminTransition(current.status, PrismaOrderStatus.DELIVERING);
+      await this.assertFulfillmentChecks(tx, current.id, PrismaOrderStatus.DELIVERING);
+
+      const result = await tx.order.updateMany({
+        where: { id: current.id, status: current.status },
+        data: {
+          status: PrismaOrderStatus.DELIVERING,
+          deliveryProvider: delivery.provider,
+          deliveryOrderId: delivery.providerOrderId,
+          waybillNo: delivery.waybillNo,
+          courierName: delivery.courierName,
+          courierPhone: delivery.courierPhone,
+          deliveryRequestedAt: delivery.requestedAt,
+        },
+      });
+      if (result.count !== 1) {
+        throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
+      }
+
+      await tx.orderStatusLog.create({
+        data: {
+          orderId: current.id,
+          fromStatus: current.status,
+          toStatus: PrismaOrderStatus.DELIVERING,
+          remark: ADMIN_TRANSITION_REMARKS.DELIVERING ?? null,
+        },
+      });
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: current.id },
+        include: orderDetailInclude,
+      });
+    });
+    return this.withEvidenceImageUrls(updated);
+  }
+
+  private async loadOrderForPickingSlip(orderId: string): Promise<PickingSlipOrder> {
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, deletedAt: null },
+      include: pickingSlipOrderInclude,
+    });
+    if (!order) {
+      throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+    }
+    if (order.status !== PrismaOrderStatus.PICKING) {
+      throw new AppError(
+        ErrorCode.INVALID_ORDER_STATUS,
+        '仅拣货中的订单可打印拣货单',
+        409,
+      );
+    }
+    return order;
+  }
+
+  private async assertFulfillmentChecks(
+    db: FulfillmentValidationDb,
+    orderId: string,
+    targetStatus: PrismaOrderStatus,
+  ): Promise<void> {
+    const pendingRefundCount = await db.refundOrder.count({
+      where: { orderId, status: 'PENDING' },
+    });
+    if (pendingRefundCount > 0) {
+      throw new AppError(ErrorCode.CONFLICT, '订单存在待处理退款，暂不能流转履约状态', 409);
+    }
+
+    if (targetStatus !== PrismaOrderStatus.DELIVERING) {
+      return;
+    }
+    const unweighedItem = await db.orderItem.findFirst({
+      where: {
+        orderId,
+        pricingMode: PricingMode.WEIGHT,
+        actualWeightGrams: null,
+      },
+      select: { id: true },
+    });
+    if (unweighedItem) {
+      throw new AppError(
+        ErrorCode.INVALID_WEIGHT_RECORD,
+        '称重商品尚未录入实际重量，无法出库配送',
+        409,
+      );
+    }
+    const pendingSupplement = await db.supplementCharge.count({
+      where: { orderId, status: 'PENDING_PAYMENT' },
+    });
+    if (pendingSupplement > 0) {
+      throw new AppError(
+        ErrorCode.INVALID_WEIGHT_RECORD,
+        '存在未收取的称重补差，请先完成收款',
+        409,
+      );
+    }
+  }
+
+  private buildDeliveryInput(order: PickingSlipOrder): CreateDeliveryOrderInput {
+    return {
+      idempotencyKey: order.orderNo,
+      orderNo: order.orderNo,
+      store: {
+        name: order.store.name,
+        address: order.store.address,
+        latitude: order.store.latitude,
+        longitude: order.store.longitude,
+      },
+      receiverName: order.receiverName,
+      receiverPhone: order.receiverPhone,
+      addressDetail: order.addressDetail,
+      latitude: order.latitude,
+      longitude: order.longitude,
+      remark: order.remark,
+      items: order.items.map((item) => ({
+        productName: item.productName,
+        skuName: item.skuName,
+        quantity: item.quantity,
+      })),
+    };
   }
 
   private async resolveOrderAddress(
