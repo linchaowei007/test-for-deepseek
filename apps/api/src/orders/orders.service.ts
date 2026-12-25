@@ -24,7 +24,7 @@ import { isWithinDeliveryRange } from '../stores/delivery';
 import { StoreClock } from '../stores/store-clock';
 import { generateOrderNo } from './order-no';
 import { OrderStateMachine } from './order-state-machine';
-import { getOrderPaymentTimeoutMs } from './order-expiry.config';
+import { getOrderAutoCompleteMs, getOrderPaymentTimeoutMs } from './order-expiry.config';
 import type { CreateOrderDto } from './order.schema';
 
 const ADMIN_TRANSITION_REMARKS: Record<string, string> = {
@@ -432,6 +432,63 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
+    return this.withEvidenceImageUrls(order);
+  }
+
+  async autoCompleteOrder(
+    orderId: string,
+    now: Date = new Date(),
+  ): Promise<OrderDetailView | null> {
+    const timeoutMs = getOrderAutoCompleteMs();
+    if (timeoutMs === null) {
+      return null;
+    }
+    const cutoff = new Date(now.getTime() - timeoutMs);
+    const order = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+      const current = await tx.order.findFirst({
+        where: { id: orderId, deletedAt: null },
+      });
+      if (!current || current.status !== PrismaOrderStatus.DELIVERING) {
+        return null;
+      }
+      const deliveringAt = current.deliveryRequestedAt ?? current.updatedAt;
+      if (deliveringAt > cutoff) {
+        return null;
+      }
+      const pendingRefundCount = await tx.refundOrder.count({
+        where: { orderId: current.id, status: 'PENDING' },
+      });
+      if (pendingRefundCount > 0) {
+        return null;
+      }
+      OrderStateMachine.assertTransition(current.status, PrismaOrderStatus.COMPLETED);
+
+      const updated = await tx.order.updateMany({
+        where: { id: current.id, status: PrismaOrderStatus.DELIVERING },
+        data: { status: PrismaOrderStatus.COMPLETED },
+      });
+      if (updated.count !== 1) {
+        return null;
+      }
+
+      await tx.orderStatusLog.create({
+        data: {
+          orderId: current.id,
+          fromStatus: PrismaOrderStatus.DELIVERING,
+          toStatus: PrismaOrderStatus.COMPLETED,
+          remark: '系统超时自动确认收货',
+        },
+      });
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: current.id },
+        include: orderDetailInclude,
+      });
+    });
+    if (!order) {
+      return null;
+    }
     return this.withEvidenceImageUrls(order);
   }
 

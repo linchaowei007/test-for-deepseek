@@ -310,6 +310,10 @@
 
 `OrderExpiryService` 每 30 秒轮询一次（启动时也会立即扫描），查找 `status = PENDING_PAYMENT` 且 `payExpireAt <= now` 的订单并执行与用户取消相同的取消流程：在事务内条件更新 `PENDING_PAYMENT → CANCELLED`，写 `order_status_log`（备注“超时未支付自动取消”），调用 `InventoryService.release` 回补库存并调用 `CouponService.releaseForOrder` 释放优惠券。状态条件更新保证与支付回调、用户取消及重复扫描并发时仅有一次状态流转成功，不会重复释放库存或优惠券。支付截止时间由环境变量 `ORDER_PAYMENT_TIMEOUT_MINUTES` 配置（默认 15 分钟）。
 
+### 配送中超时自动确认收货
+
+`OrderExpiryService` 在每轮 30 秒扫描中同时处理配送中超时订单（与支付超时扫描相互独立，一项失败不影响另一项），查找 `status = DELIVERING` 且发货时间超过 `ORDER_AUTO_COMPLETE_HOURS`（默认 24 小时；设为 `0` 关闭）的订单：以 `deliveryRequestedAt` 为起算时间（历史订单缺失该字段时回退到 `updatedAt`），在事务内加锁并通过 `OrderStateMachine` 条件更新 `DELIVERING → COMPLETED`，写入 `order_status_log`（备注“系统超时自动确认收货”）。存在 `PENDING` 退款单的订单会被跳过，待退款处理完成后再由后续扫描自动完成；与用户确认收货并发时仅有一次状态流转成功并只写一条 `COMPLETED` 日志，重复扫描不会重复写日志。
+
 ### 优惠券接口（顾客端）
 
 均需要顾客登录态，仅操作当前顾客自己的优惠券。

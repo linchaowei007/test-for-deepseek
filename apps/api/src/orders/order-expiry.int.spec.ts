@@ -61,6 +61,7 @@ let customerId = '';
 const orderIds: string[] = [];
 const couponIds: string[] = [];
 let previousTimeout: string | undefined;
+let previousAutoCompleteHours: string | undefined;
 
 const address = {
   receiverName: '张三',
@@ -73,6 +74,8 @@ const address = {
 beforeAll(async () => {
   previousTimeout = process.env.ORDER_PAYMENT_TIMEOUT_MINUTES;
   process.env.ORDER_PAYMENT_TIMEOUT_MINUTES = '15';
+  previousAutoCompleteHours = process.env.ORDER_AUTO_COMPLETE_HOURS;
+  process.env.ORDER_AUTO_COMPLETE_HOURS = '24';
 
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const store = await prisma.store.create({
@@ -108,6 +111,17 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (orderIds.length > 0) {
+    const refunds = await prisma.refundOrder.findMany({
+      where: { orderId: { in: orderIds } },
+      select: { id: true },
+    });
+    if (refunds.length > 0) {
+      await prisma.refundEvidenceImage.deleteMany({
+        where: { refundOrderId: { in: refunds.map((refund) => refund.id) } },
+      });
+    }
+    await prisma.refundOrder.deleteMany({ where: { orderId: { in: orderIds } } });
+    await prisma.supplementCharge.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.payment.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.orderStatusLog.deleteMany({ where: { orderId: { in: orderIds } } });
     await prisma.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
@@ -139,6 +153,11 @@ afterAll(async () => {
   } else {
     process.env.ORDER_PAYMENT_TIMEOUT_MINUTES = previousTimeout;
   }
+  if (previousAutoCompleteHours === undefined) {
+    delete process.env.ORDER_AUTO_COMPLETE_HOURS;
+  } else {
+    process.env.ORDER_AUTO_COMPLETE_HOURS = previousAutoCompleteHours;
+  }
   await redisService.onModuleDestroy();
   await prisma.$disconnect();
 });
@@ -156,6 +175,32 @@ describe('Order payment expiry (integration)', () => {
     });
     orderIds.push(order.id);
     return order;
+  }
+
+  async function createDeliveringOrder(suffix: string) {
+    const order = await createOrder(suffix);
+    await paymentsService.mockPay(customerId, order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+    await ordersService.transitionOrderForAdmin(order.id, 'DELIVERING');
+    return order;
+  }
+
+  async function withAutoCompleteHours<T>(value: string, run: () => Promise<T>): Promise<T> {
+    const previous = process.env.ORDER_AUTO_COMPLETE_HOURS;
+    process.env.ORDER_AUTO_COMPLETE_HOURS = value;
+    try {
+      return await run();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.ORDER_AUTO_COMPLETE_HOURS;
+      } else {
+        process.env.ORDER_AUTO_COMPLETE_HOURS = previous;
+      }
+    }
+  }
+
+  function hoursAgo(hours: number): Date {
+    return new Date(Date.now() - hours * 60 * 60 * 1000);
   }
 
   async function createClaimedCoupon(title: string) {
@@ -416,5 +461,140 @@ describe('Order payment expiry (integration)', () => {
       expect(inventoryAfter.reserved).toBe(inventoryBefore.reserved + 2);
       expect(couponAfter).toMatchObject({ status: 'USED', usedOrderId: order.id });
     }
+  });
+
+  it('auto-completes a DELIVERING order past ORDER_AUTO_COMPLETE_HOURS and logs once', async () => {
+    const order = await createDeliveringOrder('auto-complete');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { deliveryRequestedAt: hoursAgo(25) },
+    });
+
+    const completedIds = await expiryService.autoCompleteDueOrders(new Date());
+    expect(completedIds).toContain(order.id);
+
+    const completed = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { statusLogs: { orderBy: { createdAt: 'asc' } } },
+    });
+    expect(completed.status).toBe(OrderStatus.COMPLETED);
+    expect(completed.statusLogs.at(-1)).toMatchObject({
+      fromStatus: OrderStatus.DELIVERING,
+      toStatus: OrderStatus.COMPLETED,
+      remark: '系统超时自动确认收货',
+    });
+    const statusLogCount = completed.statusLogs.length;
+
+    const repeatedScanIds = await expiryService.autoCompleteDueOrders(new Date());
+    expect(repeatedScanIds).not.toContain(order.id);
+    expect(await prisma.orderStatusLog.count({ where: { orderId: order.id } })).toBe(
+      statusLogCount,
+    );
+
+    const confirmedAfterTimeout = await ordersService.confirmReceipt(customerId, order.id);
+    expect(confirmedAfterTimeout.status).toBe(OrderStatus.COMPLETED);
+    expect(await prisma.orderStatusLog.count({ where: { orderId: order.id } })).toBe(
+      statusLogCount,
+    );
+  });
+
+  it('leaves DELIVERING orders within the auto-complete window untouched', async () => {
+    const order = await createDeliveringOrder('auto-complete-not-due');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { deliveryRequestedAt: hoursAgo(23) },
+    });
+
+    const completedIds = await expiryService.autoCompleteDueOrders(new Date());
+    expect(completedIds).not.toContain(order.id);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.DELIVERING);
+  });
+
+  it('falls back to updatedAt for legacy DELIVERING orders without deliveryRequestedAt', async () => {
+    const order = await createDeliveringOrder('auto-complete-legacy');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { deliveryRequestedAt: null, updatedAt: hoursAgo(25) },
+    });
+
+    const completedIds = await expiryService.autoCompleteDueOrders(new Date());
+    expect(completedIds).toContain(order.id);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.COMPLETED);
+  });
+
+  it('disables auto completion when ORDER_AUTO_COMPLETE_HOURS is 0', async () => {
+    const order = await createDeliveringOrder('auto-complete-disabled');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { deliveryRequestedAt: hoursAgo(25) },
+    });
+
+    const completedIds = await withAutoCompleteHours('0', () =>
+      expiryService.autoCompleteDueOrders(new Date()),
+    );
+    expect(completedIds).toEqual([]);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.DELIVERING);
+  });
+
+  it('skips auto completion while the order has a pending refund, then completes after rejection', async () => {
+    const order = await createDeliveringOrder('auto-complete-refund');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { deliveryRequestedAt: hoursAgo(25) },
+    });
+    const pending = await refundService.requestCustomerRefund(customerId, order.id, {
+      amountCents: 100,
+      reason: '待审核售后',
+    });
+
+    const skippedIds = await expiryService.autoCompleteDueOrders(new Date());
+    expect(skippedIds).not.toContain(order.id);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.DELIVERING);
+
+    await refundService.rejectRefund(pending.id, '核实不通过');
+    const completedIds = await expiryService.autoCompleteDueOrders(new Date());
+    expect(completedIds).toContain(order.id);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status,
+    ).toBe(OrderStatus.COMPLETED);
+  });
+
+  it('allows only one COMPLETED transition when auto-complete races user confirm receipt', async () => {
+    const order = await createDeliveringOrder('auto-complete-confirm-race');
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { deliveryRequestedAt: hoursAgo(25) },
+    });
+
+    const [autoResult, confirmResult] = await Promise.allSettled([
+      expiryService.autoCompleteDueOrders(new Date()),
+      ordersService.confirmReceipt(customerId, order.id),
+    ]);
+    expect(autoResult.status).toBe('fulfilled');
+    expect(confirmResult.status).toBe('fulfilled');
+
+    const finalOrder = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { statusLogs: { orderBy: { createdAt: 'asc' } } },
+    });
+    expect(finalOrder.status).toBe(OrderStatus.COMPLETED);
+    expect(
+      await prisma.orderStatusLog.count({
+        where: { orderId: order.id, toStatus: OrderStatus.COMPLETED },
+      }),
+    ).toBe(1);
+    expect(finalOrder.statusLogs.at(-1)?.remark).toBe(
+      autoResult.status === 'fulfilled' && autoResult.value.includes(order.id)
+        ? '系统超时自动确认收货'
+        : '用户确认收货',
+    );
   });
 });

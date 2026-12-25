@@ -57,6 +57,7 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 - 管理后台订单列表、订单详情（商品/状态日志/支付记录/优惠券快照）与履约流转（开始拣货 → 发货 → 完成）
 - 云打印拣货单与同城配送 Mock：`apps/api/src/integrations/cloud-print/` 与 `delivery/` 适配层分别由 `CLOUD_PRINT_MOCK`、`DELIVERY_MOCK` 控制；订单进入 `PICKING` 后管理端可打印/重打拣货单并记录打印时间与重打次数，点击发货调用配送下单生成运单号、骑手与发货时间；外部调用在数据库事务外执行并携带幂等键（拣货单 `orderNo + 打印序号`，配送 `orderNo`），失败时管理端明确提示；小程序订单详情展示骑手与运单信息；Mock 关闭时返回 `501` 且不写入状态
 - 顾客确认收货：`POST /api/v1/orders/:orderId/confirm-receipt` 仅本人可调用，`DELIVERING` 订单经状态机流转 `COMPLETED` 并写状态日志，重复/并发请求幂等返回同一订单；小程序订单详情在配送中展示“确认收货”按钮
+- 配送中超时自动确认收货：`OrderExpiryService` 每 30 秒扫描发货超过 `ORDER_AUTO_COMPLETE_HOURS`（默认 24 小时，`0` 关闭）的 `DELIVERING` 订单，经状态机自动流转为 `COMPLETED` 并写状态日志（备注“系统超时自动确认收货”）；存在待处理退款的订单会跳过
 - 售后凭证图片：复用对象存储抽象新增顾客端上传接口 `POST /api/v1/refunds/evidence-images`（登录校验、魔数校验、单张 2MB、按顾客限流 10 次/分钟与 50 次/24 小时、售后单最多 6 张），小程序申请售后可上传并展示凭证，管理端退款列表/订单详情/退款详情弹窗展示缩略图
 - 管理后台优惠券管理：创建满减券、向顾客发放、启用/停用、查看领取与核销数量
 - 小程序购物闭环：门店商品列表/详情 → 加购 → 购物车服务端计价 → 领券中心领券 → 结算选券抵扣 → 填写地址下单 → 模拟支付 → 订单列表/详情与取消
