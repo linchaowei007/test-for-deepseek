@@ -45,6 +45,15 @@ const ORDER_CREATE_LIMIT: RateLimitWindow = {
   windowMs: 60 * 1000,
 };
 
+const orderSubscribeMessageSelect = {
+  template: true,
+  title: true,
+  content: true,
+  status: true,
+  sentAt: true,
+  createdAt: true,
+} satisfies Prisma.WechatSubscribeMessageSelect;
+
 const orderDetailInclude = {
   items: { orderBy: { createdAt: 'asc' as const } },
   statusLogs: { orderBy: { createdAt: 'asc' as const } },
@@ -55,6 +64,7 @@ const orderDetailInclude = {
   },
   supplements: { orderBy: { createdAt: 'asc' as const } },
   subscribeMessages: {
+    select: orderSubscribeMessageSelect,
     orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
   },
 } satisfies Prisma.OrderInclude;
@@ -216,10 +226,29 @@ export class OrdersService {
     order: OrderDetail,
     message: WechatSubscribeMessage | null | undefined,
   ): OrderDetail {
-    if (!message || order.subscribeMessages.some((existing) => existing.id === message.id)) {
+    if (!message) {
       return order;
     }
-    return { ...order, subscribeMessages: [...order.subscribeMessages, message] };
+    const view = {
+      template: message.template,
+      title: message.title,
+      content: message.content,
+      status: message.status,
+      sentAt: message.sentAt,
+      createdAt: message.createdAt,
+    };
+    const alreadyPresent = order.subscribeMessages.some(
+      (existing) =>
+        existing.template === view.template &&
+        existing.title === view.title &&
+        existing.content === view.content &&
+        existing.status === view.status &&
+        existing.sentAt?.getTime() === view.sentAt?.getTime() &&
+        existing.createdAt.getTime() === view.createdAt.getTime(),
+    );
+    return alreadyPresent
+      ? order
+      : { ...order, subscribeMessages: [...order.subscribeMessages, view] };
   }
 
   async createOrder(

@@ -296,7 +296,7 @@
 
 ### GET /api/v1/orders/:orderId
 
-需要顾客登录态，仅可查询自己的订单。订单详情在发货后会返回配送信息：`deliveryProvider`、`deliveryOrderId`、`waybillNo`、`courierName`、`courierPhone`、`deliveryRequestedAt`；同时返回拣货单打印记录 `pickingSlipPrintedAt`、`pickingSlipReprintCount` 与订阅消息记录 `subscribeMessages`（按创建时间升序，包含 `template`、`title`、`content`、`status`、`provider`、`providerMessageId`、`sentAt`、`errorMessage` 等字段）。小程序订单详情在存在配送信息时展示骑手、运单号、配送方式与发货时间，并在存在消息记录时展示“消息通知”卡片（标题、内容、已发送/发送失败状态、失败原因与时间）。
+需要顾客登录态，仅可查询自己的订单。订单详情在发货后会返回配送信息：`deliveryProvider`、`deliveryOrderId`、`waybillNo`、`courierName`、`courierPhone`、`deliveryRequestedAt`；同时返回拣货单打印记录 `pickingSlipPrintedAt`、`pickingSlipReprintCount` 与订阅消息记录 `subscribeMessages`（按创建时间升序）。`subscribeMessages` 仅返回面向顾客的公开视图字段 `template`、`title`、`content`、`status`、`sentAt`、`createdAt`，不暴露 `openid`、`provider`、`providerMessageId`、`errorMessage`、`idempotencyKey`、`templateId`、`page`、`data`、重试次数等内部字段。小程序订单详情在存在配送信息时展示骑手、运单号、配送方式与发货时间，并在存在消息记录时展示“消息通知”卡片（标题、内容、发送中/已发送/发送失败状态与时间）。
 
 ### POST /api/v1/orders/:orderId/confirm-receipt
 
@@ -562,8 +562,9 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - 适配层位于 `apps/api/src/integrations/wechat-subscribe/`，由 `WECHAT_SUBSCRIBE_MOCK=true` 开启本地 Mock；driver 只负责发送，`WechatSubscribeService` 负责模板内容、落库、日志与幂等去重。后续切换真实接口时替换 driver 实现即可，业务节点无需改动。
 - 触发节点：支付成功（`PAYMENT_SUCCESS`）、管理端发货（`DELIVERY_SHIPPED`，含运单号、骑手与骑手电话）、配送超时自动确认收货（`ORDER_AUTO_COMPLETED`）、退款成功（`REFUND_COMPLETED`，覆盖取消退款、售后退款、称重退差与取消后到账自动退款）。手动确认收货不发送。
 - 模板类型 `PAYMENT_SUCCESS` / `DELIVERY_SHIPPED` / `ORDER_AUTO_COMPLETED` / `REFUND_COMPLETED` 的模板 ID 可分别通过 `WECHAT_SUBSCRIBE_TEMPLATE_*` 配置，未配置时 Mock 使用 `MOCK_TPL_<模板类型>`。
-- 每次发送写入 `wechat_subscribe_messages`：包含订单、顾客、模板类型、标题、摘要内容、跳转页面、模板字段 `data`、状态（`PENDING` / `SENT` / `FAILED`）、服务商、第三方消息 ID、`openid`、失败原因与发送时间。幂等键分别为 `PAYMENT_SUCCESS:<orderId>`、`DELIVERY_SHIPPED:<orderId>`、`ORDER_AUTO_COMPLETED:<orderId>`、`REFUND_COMPLETED:<refundNo>`，重复触发或并发回调不会重复发送。
+- 每次发送写入 `wechat_subscribe_messages`：包含订单、顾客、模板类型、标题、摘要内容、跳转页面、模板字段 `data`、状态（`PENDING` / `SENT` / `FAILED`）、服务商、第三方消息 ID、`openid`、失败原因、尝试次数 `attempts`、最近尝试时间 `lastAttemptAt`、下次重试时间 `nextAttemptAt` 与发送时间。幂等键分别为 `PAYMENT_SUCCESS:<orderId>`、`DELIVERY_SHIPPED:<orderId>`、`ORDER_AUTO_COMPLETED:<orderId>`、`REFUND_COMPLETED:<refundNo>`，重复触发或并发回调不会重复发送。
 - 通知在订单/退款事务提交后发送，属于 best-effort：driver 或消息落库失败只记录 `FAILED` 或错误日志，不影响支付、发货、自动收货与退款主流程。Mock 开关关闭时 Mock driver 返回未配置错误，消息记录为 `FAILED`（失败原因「微信订阅消息服务未配置」）。
-- 支付回调、发货、自动确认收货与退款接口响应结构不变；顾客端订单详情 `subscribeMessages` 返回该订单的通知记录，小程序展示“消息通知”卡片。
+- 失败消息自动重试：`WechatSubscribeRetryService` 复用订单超时扫描的轮询模式，启动时立即扫描并按 `WECHAT_SUBSCRIBE_RETRY_INTERVAL_SECONDS`（默认 30 秒，设为 `0` 关闭）轮询 `FAILED` 且 `attempts < WECHAT_SUBSCRIBE_MAX_ATTEMPTS`（默认 3）且在 `nextAttemptAt` 到期的消息。重试在事务内对消息行加 `FOR UPDATE` 锁并原子更新为 `PENDING`、递增 `attempts`，避免多实例重复发送；发送成功更新为 `SENT` 并清空失败原因与下次重试时间，仍失败则恢复 `FAILED` 并按 `WECHAT_SUBSCRIBE_RETRY_DELAY_SECONDS`（默认 30 秒）做指数退避（上限 30 分钟），达到最大次数后 `nextAttemptAt` 置空不再重试。重试只读取 `FAILED` 记录，幂等键保持不变，已发送消息不会被再次发送。
+- 支付回调、发货、自动确认收货与退款接口响应结构不变；顾客端订单详情 `subscribeMessages` 只返回公开视图字段（`template`、`title`、`content`、`status`、`sentAt`、`createdAt`），内部字段仅保存在数据库，小程序展示“消息通知”卡片。
 
 订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。部分退款、驳回退款、退款失败回调恢复订单状态时，订单进度日志备注使用中文状态名（如「拣货中」「已支付」），不展示英文状态枚举。

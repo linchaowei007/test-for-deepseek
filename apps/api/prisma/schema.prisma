@@ -436,6 +436,9 @@ model WechatSubscribeMessage {
   openid            String?
   errorMessage      String?                 @map("error_message") @db.Text
   idempotencyKey    String                  @unique @map("idempotency_key")
+  attempts          Int                     @default(0)
+  lastAttemptAt     DateTime?               @map("last_attempt_at")
+  nextAttemptAt     DateTime?               @map("next_attempt_at")
   sentAt            DateTime?               @map("sent_at")
   createdAt         DateTime                @default(now()) @map("created_at")
 
@@ -444,6 +447,7 @@ model WechatSubscribeMessage {
 
   @@index([orderId, createdAt])
   @@index([customerId, createdAt])
+  @@index([status, attempts, nextAttemptAt])
   @@map("wechat_subscribe_messages")
 }
 

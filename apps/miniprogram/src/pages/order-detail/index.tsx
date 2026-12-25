@@ -713,8 +713,11 @@ export default function OrderDetailPage() {
                 <Text className='subtitle'>消息通知</Text>
                 <Text className='muted'>共 {order.subscribeMessages.length} 条</Text>
               </View>
-              {order.subscribeMessages.map((message) => (
-                <View key={message.id} className='notify-log'>
+              {order.subscribeMessages.map((message, index) => (
+                <View
+                  key={`${message.template}-${message.createdAt}-${index}`}
+                  className='notify-log'
+                >
                   <View className='row-between'>
                     <Text className='notify-log__title'>{message.title}</Text>
                     <Text
@@ -724,8 +727,8 @@ export default function OrderDetailPage() {
                     </Text>
                   </View>
                   <View className='notify-log__content'>{message.content}</View>
-                  {message.status === 'FAILED' && message.errorMessage ? (
-                    <View className='muted'>失败原因：{message.errorMessage}</View>
+                  {message.status === 'FAILED' ? (
+                    <View className='muted'>发送失败，系统将自动重试</View>
                   ) : null}
                   <View className='muted'>
                     {formatDateTime(message.sentAt ?? message.createdAt)}

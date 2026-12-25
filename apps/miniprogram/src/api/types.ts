@@ -188,21 +188,10 @@ export type WechatSubscribeTemplate =
 export type WechatSubscribeStatus = 'PENDING' | 'SENT' | 'FAILED';
 
 export interface WechatSubscribeMessageRecord {
-  id: string;
-  orderId: string;
-  customerId: string;
   template: WechatSubscribeTemplate;
-  templateId: string;
   title: string;
   content: string;
-  page: string | null;
-  data: Record<string, { value: string }>;
   status: WechatSubscribeStatus;
-  provider: string;
-  providerMessageId: string | null;
-  openid: string | null;
-  errorMessage: string | null;
-  idempotencyKey: string;
   sentAt: string | null;
   createdAt: string;
 }

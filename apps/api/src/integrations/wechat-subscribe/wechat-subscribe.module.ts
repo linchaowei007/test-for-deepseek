@@ -5,6 +5,7 @@ import {
   MockWechatSubscribeDriver,
   WECHAT_SUBSCRIBE_DRIVER,
 } from './wechat-subscribe.driver';
+import { WechatSubscribeRetryService } from './wechat-subscribe-retry.service';
 import { WechatSubscribeService } from './wechat-subscribe.service';
 
 @Module({
@@ -16,6 +17,7 @@ import { WechatSubscribeService } from './wechat-subscribe.service';
       useFactory: (clock: StoreClock) => new MockWechatSubscribeDriver(clock),
     },
     WechatSubscribeService,
+    WechatSubscribeRetryService,
   ],
   exports: [WechatSubscribeService],
 })

@@ -230,40 +230,18 @@ describe('OrderDetailPage subscribe message notifications', () => {
       makeOrder({
         subscribeMessages: [
           {
-            id: 'message-1',
-            orderId: 'order-1',
-            customerId: 'customer-1',
             template: 'PAYMENT_SUCCESS',
-            templateId: 'MOCK_TPL_PAYMENT_SUCCESS',
             title: '支付成功通知',
             content: '订单 202612250001 支付成功，实付 ¥15.00。',
-            page: '/pages/order-detail/index?id=order-1',
-            data: {},
             status: 'SENT',
-            provider: 'WECHAT_SUBSCRIBE_MOCK',
-            providerMessageId: 'mock-subscribe-0123456789abcdef',
-            openid: 'openid-1',
-            errorMessage: null,
-            idempotencyKey: 'PAYMENT_SUCCESS:order-1',
             sentAt: '2026-12-25T03:01:05.000Z',
             createdAt: '2026-12-25T03:01:00.000Z',
           },
           {
-            id: 'message-2',
-            orderId: 'order-1',
-            customerId: 'customer-1',
             template: 'DELIVERY_SHIPPED',
-            templateId: 'MOCK_TPL_DELIVERY_SHIPPED',
             title: '发货通知',
             content: '订单 202612250001 已发货，骑手 Mock 骑手 01（13800000001），运单号 MOCK20261225120000ABC123。',
-            page: '/pages/order-detail/index?id=order-1',
-            data: {},
             status: 'FAILED',
-            provider: 'WECHAT_SUBSCRIBE_MOCK',
-            providerMessageId: null,
-            openid: null,
-            errorMessage: '微信订阅消息服务未配置',
-            idempotencyKey: 'DELIVERY_SHIPPED:order-1',
             sentAt: null,
             createdAt: '2026-12-25T04:00:05.000Z',
           },
@@ -284,7 +262,8 @@ describe('OrderDetailPage subscribe message notifications', () => {
     expect(container.textContent).toContain('发货通知');
     expect(container.textContent).toContain('MOCK20261225120000ABC123');
     expect(container.textContent).toContain('发送失败');
-    expect(container.textContent).toContain('失败原因：微信订阅消息服务未配置');
+    expect(container.textContent).toContain('发送失败，系统将自动重试');
+    expect(container.textContent).not.toContain('微信订阅消息服务未配置');
     expect(container.textContent).toContain('2026-12-25 12:00');
   });
 

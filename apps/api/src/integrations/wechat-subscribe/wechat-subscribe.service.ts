@@ -1,7 +1,13 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { WechatSubscribeMessage } from '@prisma/client';
 import { formatPrice } from '@supermarket/shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StoreClock } from '../../stores/store-clock';
+import {
+  computeWechatSubscribeNextAttemptAt,
+  getWechatSubscribeMaxAttempts,
+  getWechatSubscribeRetryDelayMs,
+} from './wechat-subscribe.config';
 import {
   MockWechatSubscribeDriver,
   WECHAT_SUBSCRIBE_DRIVER,
@@ -95,7 +101,9 @@ export class WechatSubscribeService {
     this.driver = driver ?? new MockWechatSubscribeDriver(clock);
   }
 
-  async notifyPaymentSuccess(input: PaymentSuccessNotificationInput) {
+  async notifyPaymentSuccess(
+    input: PaymentSuccessNotificationInput,
+  ): Promise<WechatSubscribeMessage | null> {
     const amount = formatPrice(input.amountCents);
     const time = formatShanghaiDateTime(input.paidAt);
     return this.deliver({
@@ -116,7 +124,9 @@ export class WechatSubscribeService {
     });
   }
 
-  async notifyDeliveryShipped(input: DeliveryShippedNotificationInput) {
+  async notifyDeliveryShipped(
+    input: DeliveryShippedNotificationInput,
+  ): Promise<WechatSubscribeMessage | null> {
     const time = formatShanghaiDateTime(input.deliveryRequestedAt);
     return this.deliver({
       orderId: input.orderId,
@@ -137,7 +147,9 @@ export class WechatSubscribeService {
     });
   }
 
-  async notifyOrderAutoCompleted(input: OrderAutoCompletedNotificationInput) {
+  async notifyOrderAutoCompleted(
+    input: OrderAutoCompletedNotificationInput,
+  ): Promise<WechatSubscribeMessage | null> {
     const time = formatShanghaiDateTime(input.completedAt);
     return this.deliver({
       orderId: input.orderId,
@@ -156,7 +168,9 @@ export class WechatSubscribeService {
     });
   }
 
-  async notifyRefundCompleted(input: RefundCompletedNotificationInput) {
+  async notifyRefundCompleted(
+    input: RefundCompletedNotificationInput,
+  ): Promise<WechatSubscribeMessage | null> {
     const amount = formatPrice(input.amountCents);
     const time = formatShanghaiDateTime(input.refundedAt);
     return this.deliver({
@@ -177,7 +191,80 @@ export class WechatSubscribeService {
     });
   }
 
-  private async deliver(draft: NotificationDraft) {
+  async retryFailedMessage(
+    messageId: string,
+    now: Date = this.clock.now(),
+  ): Promise<WechatSubscribeMessage | null> {
+    const maxAttempts = getWechatSubscribeMaxAttempts();
+    const claimed = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM wechat_subscribe_messages WHERE id = ${messageId} FOR UPDATE`;
+      const record = await tx.wechatSubscribeMessage.findUnique({
+        where: { id: messageId },
+        include: { customer: { select: { openid: true } } },
+      });
+      if (!record || record.status !== 'FAILED' || record.attempts >= maxAttempts) {
+        return null;
+      }
+      return tx.wechatSubscribeMessage.update({
+        where: { id: record.id },
+        data: {
+          status: 'PENDING',
+          attempts: { increment: 1 },
+          lastAttemptAt: now,
+          nextAttemptAt: null,
+          errorMessage: null,
+          openid: record.openid ?? record.customer.openid,
+          provider: this.driver.provider,
+        },
+      });
+    });
+    if (!claimed) {
+      return null;
+    }
+
+    try {
+      const sent = await this.driver.send({
+        openid: claimed.openid,
+        templateId: claimed.templateId,
+        page: claimed.page ?? orderDetailPage(claimed.orderId),
+        data: claimed.data as unknown as WechatSubscribeTemplateData,
+      });
+      const saved = await this.prisma.wechatSubscribeMessage.update({
+        where: { id: claimed.id },
+        data: {
+          status: 'SENT',
+          provider: sent.provider,
+          providerMessageId: sent.messageId,
+          sentAt: sent.sentAt,
+          errorMessage: null,
+          nextAttemptAt: null,
+        },
+      });
+      this.logger.log(
+        `订阅消息重试成功 ${claimed.template} -> ${claimed.orderId} (${sent.provider}:${sent.messageId})`,
+      );
+      return saved;
+    } catch (error) {
+      const errorMessage = errorMessageOf(error);
+      const retryDelayMs = getWechatSubscribeRetryDelayMs();
+      const nextAttemptAt =
+        claimed.attempts >= maxAttempts
+          ? null
+          : computeWechatSubscribeNextAttemptAt(claimed.attempts, now, retryDelayMs);
+      this.logger.warn(`订阅消息重试失败(${claimed.idempotencyKey})：${errorMessage}`);
+      return this.prisma.wechatSubscribeMessage.update({
+        where: { id: claimed.id },
+        data: {
+          status: 'FAILED',
+          provider: this.driver.provider,
+          errorMessage,
+          nextAttemptAt,
+        },
+      });
+    }
+  }
+
+  private async deliver(draft: NotificationDraft): Promise<WechatSubscribeMessage | null> {
     try {
       return await this.deliverUnsafe(draft);
     } catch (error) {
@@ -186,7 +273,7 @@ export class WechatSubscribeService {
     }
   }
 
-  private async deliverUnsafe(draft: NotificationDraft) {
+  private async deliverUnsafe(draft: NotificationDraft): Promise<WechatSubscribeMessage | null> {
     const existing = await this.prisma.wechatSubscribeMessage.findUnique({
       where: { idempotencyKey: draft.idempotencyKey },
     });
@@ -233,6 +320,7 @@ export class WechatSubscribeService {
       return null;
     }
 
+    const attemptedAt = this.clock.now();
     try {
       const sent = await this.driver.send({
         openid: customer.openid,
@@ -248,6 +336,9 @@ export class WechatSubscribeService {
           providerMessageId: sent.messageId,
           sentAt: sent.sentAt,
           errorMessage: null,
+          attempts: { increment: 1 },
+          lastAttemptAt: attemptedAt,
+          nextAttemptAt: null,
         },
       });
       this.logger.log(
@@ -256,6 +347,17 @@ export class WechatSubscribeService {
       return saved;
     } catch (error) {
       const errorMessage = errorMessageOf(error);
+      const maxAttempts = getWechatSubscribeMaxAttempts();
+      const retryDelayMs = getWechatSubscribeRetryDelayMs();
+      const attemptsAfterFailure = record.attempts + 1;
+      const nextAttemptAt =
+        attemptsAfterFailure >= maxAttempts
+          ? null
+          : computeWechatSubscribeNextAttemptAt(
+              attemptsAfterFailure,
+              attemptedAt,
+              retryDelayMs,
+            );
       this.logger.warn(`订阅消息发送失败(${draft.idempotencyKey})：${errorMessage}`);
       try {
         return await this.prisma.wechatSubscribeMessage.update({
@@ -264,6 +366,9 @@ export class WechatSubscribeService {
             status: 'FAILED',
             provider: this.driver.provider,
             errorMessage,
+            attempts: { increment: 1 },
+            lastAttemptAt: attemptedAt,
+            nextAttemptAt,
           },
         });
       } catch (updateError) {
