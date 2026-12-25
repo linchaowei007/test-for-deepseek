@@ -198,6 +198,14 @@ export interface AdminOrder {
   createdAt: string;
   payExpireAt: string;
   paidAt: string | null;
+  pickingSlipPrintedAt: string | null;
+  pickingSlipReprintCount: number;
+  deliveryProvider: string | null;
+  deliveryOrderId: string | null;
+  waybillNo: string | null;
+  courierName: string | null;
+  courierPhone: string | null;
+  deliveryRequestedAt: string | null;
   items: OrderItem[];
 }
 
@@ -301,6 +309,42 @@ export interface AdminOrderDetail extends AdminOrder {
 }
 
 export type OrderTransitionTarget = 'PICKING' | 'DELIVERING' | 'COMPLETED';
+
+export interface PickingSlipItem {
+  productName: string;
+  skuName: string;
+  quantity: number;
+  pricingMode: PricingMode;
+  unitPriceCents: number;
+  estimatedWeightGrams: number | null;
+  actualWeightGrams: number | null;
+}
+
+export interface PickingSlip {
+  storeName: string;
+  storeAddress: string;
+  orderNo: string;
+  createdAt: string;
+  paidAt: string | null;
+  receiverName: string;
+  receiverPhone: string;
+  addressDetail: string;
+  remark: string | null;
+  items: PickingSlipItem[];
+}
+
+export interface PickingSlipPrintResult {
+  order: AdminOrderDetail;
+  slip: PickingSlip;
+  print: {
+    provider: string;
+    jobId: string;
+    printedAt: string;
+    isReprint: boolean;
+    printCount: number;
+    reprintCount: number;
+  };
+}
 
 export interface AdminCoupon {
   id: string;
@@ -478,6 +522,12 @@ export const adminApi = {
         method: 'POST',
         body: JSON.stringify({ toStatus }),
       },
+    ).then((res) => res.data);
+  },
+  printPickingSlip(orderId: string): Promise<PickingSlipPrintResult> {
+    return request<PickingSlipPrintResult>(
+      `/admin/orders/${encodeURIComponent(orderId)}/picking-slip/print`,
+      { method: 'POST' },
     ).then((res) => res.data);
   },
   recordActualWeight(

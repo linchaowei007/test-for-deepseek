@@ -36,4 +36,11 @@ export class AdminOrdersController {
   ): ReturnType<OrdersService['transitionOrderForAdmin']> {
     return this.ordersService.transitionOrderForAdmin(orderId, body.toStatus);
   }
+
+  @Post(':orderId/picking-slip/print')
+  printPickingSlip(
+    @Param('orderId') orderId: string,
+  ): ReturnType<OrdersService['printPickingSlipForAdmin']> {
+    return this.ordersService.printPickingSlipForAdmin(orderId);
+  }
 }

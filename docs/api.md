@@ -296,7 +296,7 @@
 
 ### GET /api/v1/orders/:orderId
 
-需要顾客登录态，仅可查询自己的订单。
+需要顾客登录态，仅可查询自己的订单。订单详情在发货后会返回配送信息：`deliveryProvider`、`deliveryOrderId`、`waybillNo`、`courierName`、`courierPhone`、`deliveryRequestedAt`；同时返回拣货单打印记录 `pickingSlipPrintedAt`、`pickingSlipReprintCount`。小程序订单详情在存在配送信息时展示骑手、运单号、配送方式与发货时间。
 
 ### POST /api/v1/orders/:orderId/confirm-receipt
 
@@ -518,7 +518,8 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 | PUT | `/api/v1/admin/inventories` | 调整可售库存（`storeId`、`skuId`、`stock`），不可低于已预占库存 |
 | GET | `/api/v1/admin/orders?status=PAID` | 订单列表（`status` 可选） |
 | GET | `/api/v1/admin/orders/:orderId` | 订单详情（含商品、状态日志、支付记录、优惠券快照） |
-| POST | `/api/v1/admin/orders/:orderId/transition` | 订单履约流转，请求体 `{ "toStatus": "PICKING" \| "DELIVERING" \| "COMPLETED" }` |
+| POST | `/api/v1/admin/orders/:orderId/transition` | 订单履约流转，请求体 `{ "toStatus": "PICKING" \| "DELIVERING" \| "COMPLETED" }`；`DELIVERING` 等价发货，会调用同城配送适配层下单并生成 `waybillNo`、`deliveryOrderId`、`courierName`、`courierPhone`、`deliveryRequestedAt` |
+| POST | `/api/v1/admin/orders/:orderId/picking-slip/print` | 打印/重打拣货单（仅 `PICKING` 状态），调用云打印适配层并记录 `pickingSlipPrintedAt` 与 `pickingSlipReprintCount`，返回 `{ order, slip, print }` |
 | POST | `/api/v1/admin/orders/:orderId/items/:itemId/weight` | 拣货中录入称重商品实际重量，请求体 `{ "actualWeightGrams": 400 }`，返回预估/实际小计、差价、退差退款单或补差单 |
 | POST | `/api/v1/admin/supplements/:chargeId/mock-pay` | 本地 Mock 收取称重补差（`WECHAT_PAY_MOCK=true`），幂等返回补差单；同一补差单按 1 分钟 10 次限流，超限返回 `429 TOO_MANY_REQUESTS` |
 | GET | `/api/v1/admin/refunds?status=PENDING` | 退款单列表（`status` 可选 `PENDING` / `SUCCESS` / `FAILED`），含订单号、订单状态及凭证图片 `evidenceImages`（含 `url`） |
@@ -544,5 +545,12 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - 从本地存储切换到 COS：先配置 `STORAGE_DRIVER=cos` 及 `COS_*`（建议先备份数据库与 `STORAGE_LOCAL_DIR` 目录），执行 `pnpm --filter api storage:migrate -- --dry-run` 预览，再执行 `pnpm --filter api storage:migrate` 完成一次性迁移。脚本会把本地 `STORAGE_LOCAL_DIR`（默认 `apps/api/var/uploads`）中的图片上传到 COS（已存在对象跳过），并把订单明细中仍指向 `/api/v1/uploads/...` 的快照 URL 回填为 COS 公开 URL；`product_images` 只保存 `objectKey`，切换驱动后自动使用新 URL。脚本可重复执行（幂等）；本地缺失文件会列入 `missingObjects`、对应订单快照保持原 URL 不变，并以非零退出码提示。
 
 履约流转仅允许 `PAID → PICKING → DELIVERING → COMPLETED`（管理端专用固定流转表，`REFUNDING` 等非履约状态一律拒绝），复用 `OrderStateMachine` 校验并写入 `order_status_log`（备注分别为“开始拣货”“开始配送”“订单完成”）。非法流转返回 `409 INVALID_ORDER_STATUS`；订单存在 `PENDING` 退款单时返回 `409 CONFLICT`。存在未录入实称的称重商品或未收款的补差单时，`PICKING → DELIVERING` 返回 `409 INVALID_WEIGHT_RECORD`。
+
+### 云打印拣货单与同城配送 Mock
+
+- 适配层位于 `apps/api/src/integrations/cloud-print/` 与 `apps/api/src/integrations/delivery/`，分别由 `CLOUD_PRINT_MOCK=true`、`DELIVERY_MOCK=true` 开启本地 Mock；未开启时调用返回 `501 CLOUD_PRINT_FAILED` / `501 DELIVERY_FAILED`，本地开发在 `.env` 中默认开启。
+- `POST /api/v1/admin/orders/:orderId/picking-slip/print`（`ADMIN` / `STAFF`）：仅 `PICKING` 状态订单可打印，其他状态返回 `409 INVALID_ORDER_STATUS`。首次打印将 `pickingSlipPrintedAt` 记为打印时间、`pickingSlipReprintCount` 保持 `0`；之后每次打印更新时间并递增重打次数。返回的 `print` 包含 `provider`、`jobId`、`printedAt`、`isReprint`、`printCount`（第几次打印）与 `reprintCount`，`slip` 为门店、订单、收货人与商品明细快照；并发打印在订单行锁内串行计数。云打印失败时不会写入打印时间或重打次数。
+- 管理端点击“发货”即调用 `POST /api/v1/admin/orders/:orderId/transition`（`toStatus = DELIVERING`）：在订单行锁事务内校验状态、待处理退款与称重记录后调用配送适配层，生成 `deliveryProvider`（Mock 为 `DELIVERY_MOCK`）、`deliveryOrderId`、`waybillNo`（Mock 形如 `MOCK` + 时间戳 + 随机串）、`courierName`、`courierPhone`、`deliveryRequestedAt`，与订单状态更新、状态日志一起提交。并发重复发货仅一次成功，其余返回 `409 INVALID_ORDER_STATUS`；配送下单失败时整个事务回滚，订单保持 `PICKING` 且不产生运单号。
+- 管理端订单列表与详情展示打印时间/重打次数、运单号与骑手信息；拣货单打印后弹窗展示云打印任务号与拣货单内容。顾客端 `GET /api/v1/orders/:orderId` 返回同一组配送字段，小程序订单详情展示骑手、运单号、配送方式与发货时间。
 
 订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。部分退款、驳回退款、退款失败回调恢复订单状态时，订单进度日志备注使用中文状态名（如「拣货中」「已支付」），不展示英文状态枚举。

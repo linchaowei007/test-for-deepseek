@@ -28,6 +28,7 @@ import {
   type AdminSku,
   type OrderItem,
   type OrderTransitionTarget,
+  type PickingSlipPrintResult,
   type RefundEvidenceImage,
   type SaleStatus,
   type Store,
@@ -808,12 +809,23 @@ function nextTransition(status: string): { toStatus: OrderTransitionTarget; labe
     case 'PAID':
       return { toStatus: 'PICKING', label: '开始拣货' };
     case 'PICKING':
-      return { toStatus: 'DELIVERING', label: '开始配送' };
+      return { toStatus: 'DELIVERING', label: '发货' };
     case 'DELIVERING':
       return { toStatus: 'COMPLETED', label: '完成' };
     default:
       return null;
   }
+}
+
+const deliveryProviderLabels: Record<string, string> = {
+  DELIVERY_MOCK: '同城配送（Mock）',
+};
+
+function deliveryProviderLabel(provider: string | null | undefined): string {
+  if (!provider) {
+    return '-';
+  }
+  return deliveryProviderLabels[provider] ?? provider;
 }
 
 const transitioningId = ref('');
@@ -823,6 +835,9 @@ const orderDetail = ref<AdminOrderDetail | null>(null);
 const weightInputs = reactive<Record<string, number>>({});
 const weighingItemId = ref('');
 const collectingChargeId = ref('');
+const printingOrderId = ref('');
+const pickingSlipVisible = ref(false);
+const pickingSlipResult = ref<PickingSlipPrintResult | null>(null);
 
 async function loadOrderDetail(orderId: string): Promise<void> {
   loadingDetail.value = true;
@@ -1012,6 +1027,28 @@ async function rejectRefund(refund: AdminRefund): Promise<void> {
   }
 }
 
+async function printPickingSlip(order: Pick<AdminOrder, 'id'>): Promise<void> {
+  printingOrderId.value = order.id;
+  try {
+    const result = await adminApi.printPickingSlip(order.id);
+    pickingSlipResult.value = result;
+    pickingSlipVisible.value = true;
+    ElMessage.success(
+      result.print.isReprint
+        ? `拣货单已重打（第 ${result.print.printCount} 次打印，重打 ${result.print.reprintCount} 次）`
+        : '拣货单已发送云打印（Mock）',
+    );
+    await loadOrders();
+    if (detailVisible.value && orderDetail.value?.id === order.id) {
+      await loadOrderDetail(order.id);
+    }
+  } catch (error) {
+    showError(error, '打印拣货单失败');
+  } finally {
+    printingOrderId.value = '';
+  }
+}
+
 async function transitionOrder(order: AdminOrder): Promise<void> {
   const action = nextTransition(order.status);
   if (!action) {
@@ -1019,7 +1056,9 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
   }
   try {
     await ElMessageBox.confirm(
-      `确认将订单 ${order.orderNo} 执行「${action.label}」吗？`,
+      action.toStatus === 'DELIVERING'
+        ? `确认将订单 ${order.orderNo} 发货吗？将调用同城配送下单并生成运单号。`
+        : `确认将订单 ${order.orderNo} 执行「${action.label}」吗？`,
       '订单履约',
       { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' },
     );
@@ -1029,8 +1068,12 @@ async function transitionOrder(order: AdminOrder): Promise<void> {
 
   transitioningId.value = order.id;
   try {
-    await adminApi.transitionOrder(order.id, action.toStatus);
-    ElMessage.success(`已${action.label}`);
+    const updated = await adminApi.transitionOrder(order.id, action.toStatus);
+    if (action.toStatus === 'DELIVERING' && updated.waybillNo) {
+      ElMessage.success(`已发货，运单号 ${updated.waybillNo}`);
+    } else {
+      ElMessage.success(`已${action.label}`);
+    }
     await loadOrders();
     if (detailVisible.value && orderDetail.value?.id === order.id) {
       await loadOrderDetail(order.id);
@@ -1064,6 +1107,8 @@ function resetDashboard(): void {
   accounts.value = [];
   detailVisible.value = false;
   orderDetail.value = null;
+  pickingSlipVisible.value = false;
+  pickingSlipResult.value = null;
   const unsavedCreateImages = createImages.value;
   createImages.value = [];
   void discardUnsavedImages(unsavedCreateImages);
@@ -1534,9 +1579,27 @@ onBeforeUnmount(() => {
               <el-table-column label="支付时间" width="190">
                 <template #default="{ row }">{{ formatDateTime(row.paidAt) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="230" fixed="right">
+              <el-table-column label="配送信息" width="220">
+                <template #default="{ row }">
+                  <template v-if="row.waybillNo">
+                    <div>{{ row.waybillNo }}</div>
+                    <div class="muted">{{ row.courierName }} / {{ row.courierPhone }}</div>
+                  </template>
+                  <span v-else class="muted">-</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="300" fixed="right">
                 <template #default="{ row }">
                   <el-button link type="primary" @click="openOrderDetail(row)">详情</el-button>
+                  <el-button
+                    v-if="row.status === 'PICKING'"
+                    link
+                    type="primary"
+                    :loading="printingOrderId === row.id"
+                    @click="printPickingSlip(row)"
+                  >
+                    {{ row.pickingSlipPrintedAt ? '重打拣货单' : '打印拣货单' }}
+                  </el-button>
                   <el-button
                     v-if="nextTransition(row.status)"
                     link
@@ -2326,6 +2389,21 @@ onBeforeUnmount(() => {
             <el-descriptions-item v-if="orderDetail.remark" label="备注" :span="2">
               {{ orderDetail.remark }}
             </el-descriptions-item>
+            <el-descriptions-item label="拣货单" :span="2">
+              <template v-if="orderDetail.pickingSlipPrintedAt">
+                已打印 {{ formatDateTime(orderDetail.pickingSlipPrintedAt) }}，已重打
+                {{ orderDetail.pickingSlipReprintCount ?? 0 }} 次
+              </template>
+              <span v-else class="muted">未打印</span>
+            </el-descriptions-item>
+            <el-descriptions-item v-if="orderDetail.waybillNo" label="配送信息" :span="2">
+              <div>运单号：{{ orderDetail.waybillNo }}</div>
+              <div>
+                骑手：{{ orderDetail.courierName }} / {{ orderDetail.courierPhone }}，发货时间：
+                {{ formatDateTime(orderDetail.deliveryRequestedAt) }}
+              </div>
+              <div class="muted">{{ deliveryProviderLabel(orderDetail.deliveryProvider) }}</div>
+            </el-descriptions-item>
           </el-descriptions>
 
           <div class="detail-actions">
@@ -2336,6 +2414,13 @@ onBeforeUnmount(() => {
               @click="transitionOrder(orderDetail)"
             >
               {{ nextTransition(orderDetail.status)?.label }}
+            </el-button>
+            <el-button
+              v-if="orderDetail.status === 'PICKING'"
+              :loading="printingOrderId === orderDetail.id"
+              @click="printPickingSlip(orderDetail)"
+            >
+              {{ orderDetail.pickingSlipPrintedAt ? '重打拣货单' : '打印拣货单' }}
             </el-button>
             <el-button :loading="loadingDetail" @click="loadOrderDetail(orderDetail.id)">
               刷新
@@ -2498,6 +2583,61 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="pickingSlipVisible" title="拣货单" width="720px">
+      <template v-if="pickingSlipResult">
+        <el-alert type="success" :closable="false" show-icon class="picking-slip-alert">
+          <template #title>
+            云打印任务已提交（{{ pickingSlipResult.print.provider }}，任务号
+            {{ pickingSlipResult.print.jobId }}）·
+            {{
+              pickingSlipResult.print.isReprint
+                ? `重打第 ${pickingSlipResult.print.reprintCount} 次`
+                : '首次打印'
+            }}
+            · 打印时间 {{ formatDateTime(pickingSlipResult.print.printedAt) }}
+          </template>
+        </el-alert>
+        <div class="picking-slip">
+          <div class="picking-slip__shop">{{ pickingSlipResult.slip.storeName }}</div>
+          <div class="picking-slip__address">{{ pickingSlipResult.slip.storeAddress }}</div>
+          <div class="picking-slip__meta">
+            <span>订单号：{{ pickingSlipResult.slip.orderNo }}</span>
+            <span>下单时间：{{ formatDateTime(pickingSlipResult.slip.createdAt) }}</span>
+          </div>
+          <div class="picking-slip__meta">
+            <span>收货人：{{ pickingSlipResult.slip.receiverName }} / {{ pickingSlipResult.slip.receiverPhone }}</span>
+            <span>支付时间：{{ formatDateTime(pickingSlipResult.slip.paidAt) }}</span>
+          </div>
+          <div class="picking-slip__line">收货地址：{{ pickingSlipResult.slip.addressDetail }}</div>
+          <div class="picking-slip__line">订单备注：{{ pickingSlipResult.slip.remark || '无' }}</div>
+          <el-table :data="pickingSlipResult.slip.items" size="small" border>
+            <el-table-column type="index" label="#" width="50" />
+            <el-table-column prop="productName" label="商品" min-width="140" />
+            <el-table-column prop="skuName" label="规格" min-width="110" />
+            <el-table-column label="数量" width="80">
+              <template #default="{ row }">
+                {{ row.pricingMode === 'WEIGHT' ? '1 份' : `× ${row.quantity}` }}
+              </template>
+            </el-table-column>
+            <el-table-column label="称重信息" width="160">
+              <template #default="{ row }">
+                <template v-if="row.pricingMode === 'WEIGHT'">
+                  <div>预估 {{ row.estimatedWeightGrams ?? '-' }}g</div>
+                  <div v-if="row.actualWeightGrams != null" class="muted">
+                    实称 {{ row.actualWeightGrams }}g
+                  </div>
+                </template>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </template>
+      <template #footer>
+        <el-button type="primary" @click="pickingSlipVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </el-container>
 </template>
 
@@ -2642,5 +2782,45 @@ onBeforeUnmount(() => {
 
 .text-danger {
   color: var(--el-color-danger);
+}
+
+.picking-slip-alert {
+  margin-bottom: 16px;
+}
+
+.picking-slip {
+  padding: 20px 24px;
+  border: 1px dashed #97a8a0;
+  border-radius: 8px;
+  background: #fbfdfb;
+  color: #1b1f23;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.picking-slip__shop {
+  font-size: 20px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.picking-slip__address {
+  margin-bottom: 12px;
+  color: #606266;
+  text-align: center;
+}
+
+.picking-slip__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.picking-slip__line {
+  margin-bottom: 4px;
+}
+
+.picking-slip .el-table {
+  margin: 12px 0;
 }
 </style>

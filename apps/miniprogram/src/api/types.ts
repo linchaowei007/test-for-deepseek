@@ -205,6 +205,14 @@ export interface OrderDetail extends OrderSummary {
   couponTitle: string | null;
   couponThresholdCents: number | null;
   couponDiscountCents: number | null;
+  pickingSlipPrintedAt: string | null;
+  pickingSlipReprintCount: number;
+  deliveryProvider: string | null;
+  deliveryOrderId: string | null;
+  waybillNo: string | null;
+  courierName: string | null;
+  courierPhone: string | null;
+  deliveryRequestedAt: string | null;
   statusLogs: OrderStatusLog[];
   payments: PaymentRecord[];
   refundOrders: RefundRecord[];

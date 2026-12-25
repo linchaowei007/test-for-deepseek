@@ -242,6 +242,14 @@ model Order {
   longitude      Float
   remark         String?     @db.Text
   idempotencyKey String      @map("idempotency_key")
+  pickingSlipPrintedAt    DateTime? @map("picking_slip_printed_at")
+  pickingSlipReprintCount Int       @default(0) @map("picking_slip_reprint_count")
+  deliveryProvider        String?   @map("delivery_provider")
+  deliveryOrderId         String?   @map("delivery_order_id")
+  waybillNo               String?   @unique @map("waybill_no")
+  courierName             String?   @map("courier_name")
+  courierPhone            String?   @map("courier_phone")
+  deliveryRequestedAt     DateTime? @map("delivery_requested_at")
   createdAt      DateTime    @default(now()) @map("created_at")
   payExpireAt    DateTime    @map("pay_expire_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")

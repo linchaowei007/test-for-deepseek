@@ -5,6 +5,11 @@ import { formatFullAddress } from '../addresses/address.util';
 import { normalizeItems } from '../cart/pricing';
 import { PricingService } from '../cart/pricing.service';
 import { CouponService } from '../coupons/coupon.service';
+import { CloudPrintService } from '../integrations/cloud-print/cloud-print.service';
+import {
+  DeliveryService,
+  type CreateDeliveryOrderResult,
+} from '../integrations/delivery/delivery.service';
 import { StorageService } from '../integrations/storage/storage.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -45,14 +50,96 @@ const orderDetailInclude = {
   supplements: { orderBy: { createdAt: 'asc' as const } },
 } satisfies Prisma.OrderInclude;
 
+const pickingSlipOrderInclude = {
+  store: true,
+  items: { orderBy: { createdAt: 'asc' as const } },
+} satisfies Prisma.OrderInclude;
+
 type OrderDetail = Prisma.OrderGetPayload<{ include: typeof orderDetailInclude }>;
 type OrderDetailRefund = OrderDetail['refundOrders'][number];
+type PickingSlipOrder = Prisma.OrderGetPayload<{ include: typeof pickingSlipOrderInclude }>;
+
+export interface PickingSlipItem {
+  productName: string;
+  skuName: string;
+  quantity: number;
+  pricingMode: PricingMode;
+  unitPriceCents: number;
+  estimatedWeightGrams: number | null;
+  actualWeightGrams: number | null;
+}
+
+export interface PickingSlip {
+  storeName: string;
+  storeAddress: string;
+  orderNo: string;
+  createdAt: Date;
+  paidAt: Date | null;
+  receiverName: string;
+  receiverPhone: string;
+  addressDetail: string;
+  remark: string | null;
+  items: PickingSlipItem[];
+}
+
+export interface PickingSlipPrintInfo {
+  provider: string;
+  jobId: string;
+  printedAt: Date;
+  isReprint: boolean;
+  printCount: number;
+  reprintCount: number;
+}
+
+export interface PickingSlipPrintResult {
+  order: OrderDetailView;
+  slip: PickingSlip;
+  print: PickingSlipPrintInfo;
+}
 
 export type OrderDetailView = Omit<OrderDetail, 'refundOrders'> & {
   refundOrders: Array<
     Omit<OrderDetailRefund, 'evidenceImages'> & { evidenceImages: RefundEvidenceImageView[] }
   >;
 };
+
+function buildPickingSlip(order: PickingSlipOrder): PickingSlip {
+  return {
+    storeName: order.store.name,
+    storeAddress: order.store.address,
+    orderNo: order.orderNo,
+    createdAt: order.createdAt,
+    paidAt: order.paidAt,
+    receiverName: order.receiverName,
+    receiverPhone: order.receiverPhone,
+    addressDetail: order.addressDetail,
+    remark: order.remark,
+    items: order.items.map((item) => ({
+      productName: item.productName,
+      skuName: item.skuName,
+      quantity: item.quantity,
+      pricingMode: item.pricingMode,
+      unitPriceCents: item.unitPriceCents,
+      estimatedWeightGrams: item.estimatedWeightGrams,
+      actualWeightGrams: item.actualWeightGrams,
+    })),
+  };
+}
+
+function buildPickingSlipContent(slip: PickingSlip): string[] {
+  return [
+    `门店：${slip.storeName}（${slip.storeAddress}）`,
+    `订单号：${slip.orderNo}`,
+    `收货人：${slip.receiverName} ${slip.receiverPhone}`,
+    `收货地址：${slip.addressDetail}`,
+    ...slip.items.map((item) =>
+      item.pricingMode === PricingMode.WEIGHT
+        ? `${item.productName} ${item.skuName} × ${item.quantity}（称重 ${item.actualWeightGrams ?? item.estimatedWeightGrams ?? 0}g）`
+        : `${item.productName} ${item.skuName} × ${item.quantity}`,
+    ),
+    `备注：${slip.remark || '无'}`,
+  ];
+}
 
 interface CancellableOrder {
   id: string;
@@ -73,6 +160,8 @@ export class OrdersService {
     private readonly clock: StoreClock = new StoreClock(),
     @Optional() private readonly rateLimitService?: RateLimitService,
     @Optional() private readonly cache?: CacheService,
+    @Optional() private readonly cloudPrintService: CloudPrintService = new CloudPrintService(),
+    @Optional() private readonly deliveryService: DeliveryService = new DeliveryService(),
   ) {}
 
   private async enforceOrderCreateRateLimit(customerId: string): Promise<void> {
@@ -419,6 +508,14 @@ export class OrdersService {
       receiverPhone: string;
       createdAt: Date;
       paidAt: Date | null;
+      pickingSlipPrintedAt: Date | null;
+      pickingSlipReprintCount: number;
+      deliveryProvider: string | null;
+      deliveryOrderId: string | null;
+      waybillNo: string | null;
+      courierName: string | null;
+      courierPhone: string | null;
+      deliveryRequestedAt: Date | null;
       items: Array<{
         productName: string;
         skuName: string;
@@ -449,14 +546,73 @@ export class OrdersService {
     return this.withEvidenceImageUrls(order);
   }
 
+  async printPickingSlipForAdmin(orderId: string): Promise<PickingSlipPrintResult> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+      const order = await tx.order.findFirst({
+        where: { id: orderId, deletedAt: null },
+        include: pickingSlipOrderInclude,
+      });
+      if (!order) {
+        throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
+      }
+      if (order.status !== PrismaOrderStatus.PICKING) {
+        throw new AppError(
+          ErrorCode.INVALID_ORDER_STATUS,
+          '仅拣货中的订单可打印拣货单',
+          409,
+        );
+      }
+
+      const isReprint = order.pickingSlipPrintedAt !== null;
+      const reprintCount = order.pickingSlipReprintCount + (isReprint ? 1 : 0);
+      const printCount = reprintCount + 1;
+      const slip = buildPickingSlip(order);
+      const printed = await this.cloudPrintService.printPickingSlip({
+        orderNo: order.orderNo,
+        storeName: order.store.name,
+        printCount,
+        isReprint,
+        content: buildPickingSlipContent(slip),
+      });
+
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          pickingSlipPrintedAt: printed.printedAt,
+          pickingSlipReprintCount: reprintCount,
+        },
+      });
+      const updated = await tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderDetailInclude,
+      });
+
+      return {
+        order: this.withEvidenceImageUrls(updated),
+        slip,
+        print: {
+          provider: printed.provider,
+          jobId: printed.jobId,
+          printedAt: printed.printedAt,
+          isReprint,
+          printCount,
+          reprintCount,
+        },
+      };
+    });
+  }
+
   async transitionOrderForAdmin(
     orderId: string,
     toStatus: 'PICKING' | 'DELIVERING' | 'COMPLETED',
   ): Promise<OrderDetailView> {
     const targetStatus = toStatus as PrismaOrderStatus;
     const order = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
       const order = await tx.order.findFirst({
         where: { id: orderId, deletedAt: null },
+        include: pickingSlipOrderInclude,
       });
       if (!order) {
         throw new AppError(ErrorCode.NOT_FOUND, '订单不存在', 404);
@@ -499,9 +655,46 @@ export class OrdersService {
         }
       }
 
+      let delivery: CreateDeliveryOrderResult | null = null;
+      if (targetStatus === PrismaOrderStatus.DELIVERING) {
+        // 在行锁事务内下单，保证并发发货只生成一个运单，失败时状态与配送信息一起回滚。
+        delivery = await this.deliveryService.createDeliveryOrder({
+          orderNo: order.orderNo,
+          store: {
+            name: order.store.name,
+            address: order.store.address,
+            latitude: order.store.latitude,
+            longitude: order.store.longitude,
+          },
+          receiverName: order.receiverName,
+          receiverPhone: order.receiverPhone,
+          addressDetail: order.addressDetail,
+          latitude: order.latitude,
+          longitude: order.longitude,
+          remark: order.remark,
+          items: order.items.map((item) => ({
+            productName: item.productName,
+            skuName: item.skuName,
+            quantity: item.quantity,
+          })),
+        });
+      }
+
       const updated = await tx.order.updateMany({
         where: { id: order.id, status: order.status },
-        data: { status: targetStatus },
+        data: {
+          status: targetStatus,
+          ...(delivery
+            ? {
+                deliveryProvider: delivery.provider,
+                deliveryOrderId: delivery.providerOrderId,
+                waybillNo: delivery.waybillNo,
+                courierName: delivery.courierName,
+                courierPhone: delivery.courierPhone,
+                deliveryRequestedAt: delivery.requestedAt,
+              }
+            : {}),
+        },
       });
       if (updated.count !== 1) {
         throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);

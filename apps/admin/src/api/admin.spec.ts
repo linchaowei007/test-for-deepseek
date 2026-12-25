@@ -166,3 +166,46 @@ describe('adminApi.getRefund', () => {
     );
   });
 });
+
+describe('adminApi picking slip print endpoint', () => {
+  it('posts to the picking slip print endpoint and returns the print result', async () => {
+    const printResult = {
+      order: {
+        id: 'order-1',
+        orderNo: '202612250001',
+        status: 'PICKING',
+        pickingSlipPrintedAt: '2026-12-25T04:00:00.000Z',
+        pickingSlipReprintCount: 0,
+      },
+      slip: {
+        storeName: '本地超市演示店',
+        orderNo: '202612250001',
+        items: [],
+      },
+      print: {
+        provider: 'CLOUD_PRINT_MOCK',
+        jobId: 'mock-print-202612250001-1',
+        printedAt: '2026-12-25T04:00:00.000Z',
+        isReprint: false,
+        printCount: 1,
+        reprintCount: 0,
+      },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ code: 'OK', message: 'ok', data: printResult }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.printPickingSlip('order-1')).resolves.toEqual(printResult);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/orders/order-1/picking-slip/print',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
+      }),
+    );
+  });
+});

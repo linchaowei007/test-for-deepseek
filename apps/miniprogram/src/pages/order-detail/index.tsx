@@ -34,6 +34,10 @@ const REFUND_STATUS_LABELS: Record<string, string> = {
   FAILED: '退款失败',
 };
 
+const DELIVERY_PROVIDER_LABELS: Record<string, string> = {
+  DELIVERY_MOCK: '同城配送（Mock）',
+};
+
 const MAX_EVIDENCE_IMAGE_BYTES = 2 * 1024 * 1024;
 
 interface UploadedEvidenceImage {
@@ -393,6 +397,42 @@ export default function OrderDetailPage() {
               </View>
             ) : null}
           </View>
+
+          {order.waybillNo || order.courierName || order.deliveryRequestedAt ? (
+            <View className='card'>
+              <View className='row-between' style={{ marginBottom: '12rpx' }}>
+                <Text className='subtitle'>配送信息</Text>
+                {order.status === 'DELIVERING' ? <Text className='tag'>配送中</Text> : null}
+              </View>
+              {order.courierName ? (
+                <View className='detail-line'>
+                  <Text className='muted'>配送骑手</Text>
+                  <Text>
+                    {order.courierName}
+                    {order.courierPhone ? ` / ${order.courierPhone}` : ''}
+                  </Text>
+                </View>
+              ) : null}
+              {order.waybillNo ? (
+                <View className='detail-line'>
+                  <Text className='muted'>运单号</Text>
+                  <Text className='waybill-no'>{order.waybillNo}</Text>
+                </View>
+              ) : null}
+              {order.deliveryProvider ? (
+                <View className='detail-line'>
+                  <Text className='muted'>配送方式</Text>
+                  <Text>{DELIVERY_PROVIDER_LABELS[order.deliveryProvider] ?? order.deliveryProvider}</Text>
+                </View>
+              ) : null}
+              {order.deliveryRequestedAt ? (
+                <View className='detail-line'>
+                  <Text className='muted'>发货时间</Text>
+                  <Text>{formatDateTime(order.deliveryRequestedAt)}</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
 
           <View className='card'>
             <View className='subtitle' style={{ marginBottom: '12rpx' }}>

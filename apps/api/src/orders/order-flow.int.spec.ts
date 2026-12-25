@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { OrderStatus, PrismaClient } from '@prisma/client';
+import { OrderStatus, PricingMode, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppError } from '@supermarket/shared';
 import { PricingService } from '../cart/pricing.service';
@@ -194,6 +194,23 @@ describe('Order fulfillment flow (integration)', () => {
     expect(picking.status).toBe(OrderStatus.PICKING);
     const delivering = await ordersService.transitionOrderForAdmin(order.id, 'DELIVERING');
     expect(delivering.status).toBe(OrderStatus.DELIVERING);
+    expect(delivering).toMatchObject({
+      deliveryProvider: 'DELIVERY_MOCK',
+      deliveryOrderId: `mock-delivery-${order.orderNo}`,
+      courierName: expect.stringMatching(/^Mock 骑手 \d{2}$/),
+      courierPhone: expect.stringMatching(/^1380000\d{4}$/),
+    });
+    expect(delivering.waybillNo).toMatch(/^MOCK\d{14}[0-9A-F]{6}$/);
+    expect(delivering.deliveryRequestedAt).toBeInstanceOf(Date);
+    const customerView = await ordersService.getOrder(customerId, order.id);
+    expect(customerView).toMatchObject({
+      status: OrderStatus.DELIVERING,
+      waybillNo: delivering.waybillNo,
+      courierName: delivering.courierName,
+      courierPhone: delivering.courierPhone,
+      deliveryProvider: 'DELIVERY_MOCK',
+      deliveryRequestedAt: delivering.deliveryRequestedAt,
+    });
     const completed = await ordersService.transitionOrderForAdmin(order.id, 'COMPLETED');
     expect(completed.status).toBe(OrderStatus.COMPLETED);
     expect(completed.statusLogs.map((log) => log.toStatus)).toEqual([
@@ -210,7 +227,172 @@ describe('Order fulfillment flow (integration)', () => {
     ).rejects.toMatchObject({ code: 'INVALID_ORDER_STATUS' });
   });
 
+  it('prints a picking slip for PICKING orders and tracks print time and reprints', async () => {
+    const order = await createPendingOrder('picking-slip');
+    await expect(
+      ordersService.printPickingSlipForAdmin(order.id),
+    ).rejects.toMatchObject({ code: 'INVALID_ORDER_STATUS' });
+
+    await paymentsService.mockPay(customerId, order.id);
+    await expect(
+      ordersService.printPickingSlipForAdmin(order.id),
+    ).rejects.toMatchObject({ code: 'INVALID_ORDER_STATUS' });
+
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+    const first = await ordersService.printPickingSlipForAdmin(order.id);
+    expect(first.print).toMatchObject({
+      provider: 'CLOUD_PRINT_MOCK',
+      jobId: `mock-print-${order.orderNo}-1`,
+      isReprint: false,
+      printCount: 1,
+      reprintCount: 0,
+    });
+    expect(first.print.printedAt).toBeInstanceOf(Date);
+    expect(first.order).toMatchObject({
+      status: OrderStatus.PICKING,
+      pickingSlipReprintCount: 0,
+    });
+    expect(first.order.pickingSlipPrintedAt).toEqual(first.print.printedAt);
+    expect(first.slip).toMatchObject({
+      storeName: expect.stringContaining('订单链路测试门店'),
+      orderNo: order.orderNo,
+      receiverName: '张三',
+      receiverPhone: '13800138000',
+      addressDetail: '演示路 2 号',
+    });
+    expect(first.slip.items).toEqual([
+      expect.objectContaining({
+        productName: expect.stringContaining('订单链路测试商品'),
+        skuName: '标准规格',
+        quantity: 1,
+        pricingMode: PricingMode.PIECE,
+      }),
+    ]);
+
+    const second = await ordersService.printPickingSlipForAdmin(order.id);
+    expect(second.print).toMatchObject({
+      provider: 'CLOUD_PRINT_MOCK',
+      jobId: `mock-print-${order.orderNo}-2`,
+      isReprint: true,
+      printCount: 2,
+      reprintCount: 1,
+    });
+    expect(second.order.pickingSlipReprintCount).toBe(1);
+    expect(second.order.pickingSlipPrintedAt).toEqual(second.print.printedAt);
+
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(stored.pickingSlipPrintedAt).toEqual(second.print.printedAt);
+    expect(stored.pickingSlipReprintCount).toBe(1);
+
+    await ordersService.transitionOrderForAdmin(order.id, 'DELIVERING');
+    await expect(
+      ordersService.printPickingSlipForAdmin(order.id),
+    ).rejects.toMatchObject({ code: 'INVALID_ORDER_STATUS' });
+  });
+
+  it('does not record a print when the cloud print mock is disabled', async () => {
+    const order = await createPendingOrder('picking-slip-disabled');
+    await paymentsService.mockPay(customerId, order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+    const originalMock = process.env.CLOUD_PRINT_MOCK;
+    process.env.CLOUD_PRINT_MOCK = 'false';
+    try {
+      await expect(
+        ordersService.printPickingSlipForAdmin(order.id),
+      ).rejects.toMatchObject({
+        code: 'CLOUD_PRINT_FAILED',
+        httpStatus: 501,
+        message: '云打印服务未配置',
+      });
+    } finally {
+      if (originalMock === undefined) {
+        delete process.env.CLOUD_PRINT_MOCK;
+      } else {
+        process.env.CLOUD_PRINT_MOCK = originalMock;
+      }
+    }
+
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(stored.status).toBe(OrderStatus.PICKING);
+    expect(stored.pickingSlipPrintedAt).toBeNull();
+    expect(stored.pickingSlipReprintCount).toBe(0);
+  });
+
+  it('keeps the order in PICKING without a waybill when delivery dispatch fails', async () => {
+    const order = await createPendingOrder('delivery-disabled');
+    await paymentsService.mockPay(customerId, order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+    const originalMock = process.env.DELIVERY_MOCK;
+    process.env.DELIVERY_MOCK = 'false';
+    try {
+      await expect(
+        ordersService.transitionOrderForAdmin(order.id, 'DELIVERING'),
+      ).rejects.toMatchObject({
+        code: 'DELIVERY_FAILED',
+        httpStatus: 501,
+        message: '同城配送服务未配置',
+      });
+    } finally {
+      if (originalMock === undefined) {
+        delete process.env.DELIVERY_MOCK;
+      } else {
+        process.env.DELIVERY_MOCK = originalMock;
+      }
+    }
+
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { statusLogs: { orderBy: { createdAt: 'asc' } } },
+    });
+    expect(stored).toMatchObject({
+      status: OrderStatus.PICKING,
+      waybillNo: null,
+      deliveryProvider: null,
+      deliveryOrderId: null,
+      courierName: null,
+      courierPhone: null,
+      deliveryRequestedAt: null,
+    });
+    expect(stored.statusLogs.map((log) => log.toStatus)).not.toContain(
+      OrderStatus.DELIVERING,
+    );
+  });
+
+  it('creates only one waybill when shipping is requested concurrently', async () => {
+    const order = await createPendingOrder('delivery-concurrent');
+    await paymentsService.mockPay(customerId, order.id);
+    await ordersService.transitionOrderForAdmin(order.id, 'PICKING');
+
+    const results = await Promise.allSettled([
+      ordersService.transitionOrderForAdmin(order.id, 'DELIVERING'),
+      ordersService.transitionOrderForAdmin(order.id, 'DELIVERING'),
+    ]);
+    const fulfilled = results.filter(
+      (result): result is PromiseFulfilledResult<Awaited<ReturnType<OrdersService['transitionOrderForAdmin']>>> =>
+        result.status === 'fulfilled',
+    );
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({ code: 'INVALID_ORDER_STATUS' });
+
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(stored.status).toBe(OrderStatus.DELIVERING);
+    expect(stored.waybillNo).toBe(fulfilled[0]!.value.waybillNo);
+    expect(stored.waybillNo).toMatch(/^MOCK/);
+    expect(
+      await prisma.orderStatusLog.count({
+        where: { orderId: order.id, toStatus: OrderStatus.DELIVERING },
+      }),
+    ).toBe(1);
+  });
+
   it('rejects paying another customer order and releases stock on cancel', async () => {
+    const beforeInventory = await prisma.inventory.findUniqueOrThrow({
+      where: { storeId_skuId: { storeId, skuId } },
+    });
     const order = await ordersService.createOrder(customerId, `key-${Date.now()}-b`, {
       storeId,
       items: [{ skuId, quantity: 1 }],
@@ -239,8 +421,8 @@ describe('Order fulfillment flow (integration)', () => {
     const releasedInventory = await prisma.inventory.findUnique({
       where: { storeId_skuId: { storeId, skuId } },
     });
-    expect(releasedInventory?.stock).toBe(48);
-    expect(releasedInventory?.reserved).toBe(2);
+    expect(releasedInventory?.stock).toBe(beforeInventory.stock);
+    expect(releasedInventory?.reserved).toBe(beforeInventory.reserved);
 
     try {
       await paymentsService.mockPay(customerId, order.id);
