@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { StoreClock } from '../../stores/store-clock';
+import { MockIdempotencyCache } from '../mock-idempotency-cache';
 
 export interface CreateDeliveryOrderInput {
   idempotencyKey: string;
@@ -52,9 +53,14 @@ function hashOrderNo(orderNo: string): number {
 
 @Injectable()
 export class DeliveryService {
-  private readonly mockOrders = new Map<string, CreateDeliveryOrderResult>();
+  private readonly mockOrders: MockIdempotencyCache<CreateDeliveryOrderResult>;
 
-  constructor(private readonly clock: StoreClock = new StoreClock()) {}
+  constructor(
+    private readonly clock: StoreClock = new StoreClock(),
+    @Optional() mockOrders?: MockIdempotencyCache<CreateDeliveryOrderResult>,
+  ) {
+    this.mockOrders = mockOrders ?? new MockIdempotencyCache<CreateDeliveryOrderResult>(clock);
+  }
 
   isMockEnabled(): boolean {
     return process.env.DELIVERY_MOCK === 'true';

@@ -101,6 +101,7 @@ export class OrderExpiryService implements OnModuleInit, OnModuleDestroy {
       where: {
         status: PrismaOrderStatus.DELIVERING,
         deletedAt: null,
+        refundOrders: { none: { status: 'PENDING' } },
         OR: [
           { deliveryRequestedAt: { lte: cutoff } },
           { deliveryRequestedAt: null, updatedAt: { lte: cutoff } },
@@ -114,7 +115,7 @@ export class OrderExpiryService implements OnModuleInit, OnModuleDestroy {
     const completedIds: string[] = [];
     for (const { id } of dueOrders) {
       try {
-        const completed = await this.ordersService.autoCompleteOrder(id, now);
+        const completed = await this.ordersService.autoCompleteOrder(id, now, timeoutMs);
         if (completed) {
           completedIds.push(id);
         }

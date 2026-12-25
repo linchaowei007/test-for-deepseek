@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { StoreClock } from '../../stores/store-clock';
+import { MockIdempotencyCache } from '../mock-idempotency-cache';
 
 export interface CloudPrintPickingSlipInput {
   idempotencyKey: string;
@@ -19,9 +20,14 @@ export interface CloudPrintResult {
 
 @Injectable()
 export class CloudPrintService {
-  private readonly mockJobs = new Map<string, CloudPrintResult>();
+  private readonly mockJobs: MockIdempotencyCache<CloudPrintResult>;
 
-  constructor(private readonly clock: StoreClock = new StoreClock()) {}
+  constructor(
+    private readonly clock: StoreClock = new StoreClock(),
+    @Optional() mockJobs?: MockIdempotencyCache<CloudPrintResult>,
+  ) {
+    this.mockJobs = mockJobs ?? new MockIdempotencyCache<CloudPrintResult>(clock);
+  }
 
   isMockEnabled(): boolean {
     return process.env.CLOUD_PRINT_MOCK === 'true';

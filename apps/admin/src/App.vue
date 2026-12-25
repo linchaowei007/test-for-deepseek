@@ -794,6 +794,18 @@ function refundStatusTagType(status: string): TagType {
   }
 }
 
+const REFUND_PENDING_OVERDUE_HOURS = 24;
+
+function isRefundOverdue(refund: AdminRefund): boolean {
+  return (
+    refund.status === 'PENDING' &&
+    Date.now() - new Date(refund.createdAt).getTime() >=
+      REFUND_PENDING_OVERDUE_HOURS * 60 * 60 * 1000
+  );
+}
+
+const overduePendingRefunds = computed(() => refunds.value.filter(isRefundOverdue));
+
 function pricingModeLabel(mode?: PricingMode): string {
   return mode === 'WEIGHT' ? '称重（元/500g）' : '计件';
 }
@@ -1685,6 +1697,15 @@ onBeforeUnmount(() => {
               <el-button type="primary" @click="openCreateRefundDialog">发起退款</el-button>
               <el-button :loading="loadingRefunds" @click="loadRefunds">刷新退款单</el-button>
             </div>
+            <el-alert
+              v-if="overduePendingRefunds.length > 0"
+              class="refund-overdue-alert"
+              type="warning"
+              :closable="false"
+              show-icon
+              style="margin-bottom: 12px"
+              :title="`有 ${overduePendingRefunds.length} 笔待处理退款超过 ${REFUND_PENDING_OVERDUE_HOURS} 小时未处理，请尽快审核，否则对应订单将持续停留在配送中。`"
+            />
             <el-table
               v-loading="loadingRefunds"
               :data="refunds"
@@ -1728,6 +1749,14 @@ onBeforeUnmount(() => {
                 <template #default="{ row }">
                   <el-tag :type="refundStatusTagType(row.status)">
                     {{ refundStatusLabel(row.status) }}
+                  </el-tag>
+                  <el-tag
+                    v-if="isRefundOverdue(row)"
+                    class="refund-overdue-tag"
+                    type="danger"
+                    style="margin-left: 6px"
+                  >
+                    超时未处理
                   </el-tag>
                 </template>
               </el-table-column>

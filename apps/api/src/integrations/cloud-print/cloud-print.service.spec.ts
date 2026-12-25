@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreClock } from '../../stores/store-clock';
+import { MockIdempotencyCache } from '../mock-idempotency-cache';
 import { CloudPrintService, type CloudPrintPickingSlipInput } from './cloud-print.service';
 
 const originalMockFlag = process.env.CLOUD_PRINT_MOCK;
@@ -52,6 +53,26 @@ describe('CloudPrintService (mock)', () => {
       jobId: 'mock-print-202612250001-2',
       printedAt: later,
     });
+  });
+
+  it('expires cached mock jobs after the idempotency TTL', async () => {
+    process.env.CLOUD_PRINT_MOCK = 'true';
+    const fixedNow = new Date('2026-12-25T04:00:00.000Z');
+    const clock = new StoreClock();
+    const nowSpy = vi.spyOn(clock, 'now').mockReturnValue(fixedNow);
+    const service = new CloudPrintService(
+      clock,
+      new MockIdempotencyCache(clock, { ttlMs: 1000 }),
+    );
+
+    const first = await service.printPickingSlip(slipInput);
+    nowSpy.mockReturnValue(new Date(fixedNow.getTime() + 999));
+    expect(await service.printPickingSlip(slipInput)).toEqual(first);
+
+    nowSpy.mockReturnValue(new Date(fixedNow.getTime() + 1000));
+    const regenerated = await service.printPickingSlip(slipInput);
+    expect(regenerated.jobId).toBe(first.jobId);
+    expect(regenerated.printedAt).toEqual(new Date(fixedNow.getTime() + 1000));
   });
 
   it('rejects printing with a 501 error when the mock switch is off', async () => {

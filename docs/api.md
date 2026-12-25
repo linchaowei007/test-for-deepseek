@@ -312,7 +312,7 @@
 
 ### 配送中超时自动确认收货
 
-`OrderExpiryService` 在每轮 30 秒扫描中同时处理配送中超时订单（与支付超时扫描相互独立，一项失败不影响另一项），查找 `status = DELIVERING` 且发货时间超过 `ORDER_AUTO_COMPLETE_HOURS`（默认 24 小时；设为 `0` 关闭）的订单：以 `deliveryRequestedAt` 为起算时间（历史订单缺失该字段时回退到 `updatedAt`），在事务内加锁并通过 `OrderStateMachine` 条件更新 `DELIVERING → COMPLETED`，写入 `order_status_log`（备注“系统超时自动确认收货”）。存在 `PENDING` 退款单的订单会被跳过，待退款处理完成后再由后续扫描自动完成；与用户确认收货并发时仅有一次状态流转成功并只写一条 `COMPLETED` 日志，重复扫描不会重复写日志。
+`OrderExpiryService` 在每轮 30 秒扫描中同时处理配送中超时订单（与支付超时扫描相互独立，一项失败不影响另一项），查找 `status = DELIVERING`、发货时间超过 `ORDER_AUTO_COMPLETE_HOURS`（默认 24 小时；设为 `0` 关闭）且不存在 `PENDING` 退款单的订单：以 `deliveryRequestedAt` 为起算时间（历史订单缺失该字段时回退到 `updatedAt`），在事务内加锁并通过 `OrderStateMachine` 条件更新 `DELIVERING → COMPLETED`，写入 `order_status_log`（备注“系统超时自动确认收货”）。扫描查询直接排除存在 `PENDING` 退款单的订单，避免待处理退款长期占用批次或反复命中，待退款处理完成后再由后续扫描自动完成；管理端“售后退款”列表会对超过 24 小时未处理的待处理退款显示超时提醒与“超时未处理”标签。与用户确认收货并发时仅有一次状态流转成功并只写一条 `COMPLETED` 日志，重复扫描不会重复写日志。
 
 ### 优惠券接口（顾客端）
 
@@ -555,6 +555,6 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - 适配层位于 `apps/api/src/integrations/cloud-print/` 与 `apps/api/src/integrations/delivery/`，分别由 `CLOUD_PRINT_MOCK=true`、`DELIVERY_MOCK=true` 开启本地 Mock；未开启时调用返回 `501 CLOUD_PRINT_FAILED` / `501 DELIVERY_FAILED`，本地开发在 `.env` 中默认开启。
 - `POST /api/v1/admin/orders/:orderId/picking-slip/print`（`ADMIN` / `STAFF`）：仅 `PICKING` 状态订单可打印，其他状态返回 `409 INVALID_ORDER_STATUS`。首次打印将 `pickingSlipPrintedAt` 记为打印时间、`pickingSlipReprintCount` 保持 `0`；之后每次打印更新时间并递增重打次数。返回的 `print` 包含 `provider`、`jobId`、`printedAt`、`isReprint`、`printCount`（第几次打印）与 `reprintCount`，`slip` 为门店、订单、收货人与商品明细快照。云打印适配层调用在数据库事务外执行，以 `picking-slip:<orderNo>:<printCount>` 作为幂等键；事务内仅对订单行加锁并用 `pickingSlipPrintedAt`、`pickingSlipReprintCount` 条件更新，并发打印冲突时自动重试，保证重打次数不丢失。云打印失败时不会写入打印时间或重打次数。
 - 管理端点击“发货”即调用 `POST /api/v1/admin/orders/:orderId/transition`（`toStatus = DELIVERING`）：先校验状态、待处理退款与称重记录，再在事务外调用配送适配层（以订单号 `orderNo` 作为幂等键，超时重试复用同一配送单，避免遗留重复配送单）；随后在短事务内对订单行加锁并复核状态，写入 `deliveryProvider`（Mock 为 `DELIVERY_MOCK`）、`deliveryOrderId`、`waybillNo`（Mock 形如 `MOCK` + 幂等键哈希前 16 位）、`courierName`、`courierPhone`、`deliveryRequestedAt` 以及状态日志。并发重复发货仅一次成功，其余返回 `409 INVALID_ORDER_STATUS`；配送下单失败时订单保持 `PICKING` 且不产生运单号，管理端提示「发货失败：<原因>」。
-- Mock 适配层使用注入的 `StoreClock` 生成打印/下单时间，并按幂等键缓存结果：相同幂等键重复调用返回同一任务号/运单号与时间。管理端订单列表与详情展示打印时间/重打次数、运单号与骑手信息；拣货单打印后弹窗展示云打印任务号与拣货单内容。顾客端 `GET /api/v1/orders/:orderId` 返回同一组配送字段，小程序订单详情展示骑手、运单号、配送方式与发货时间。
+- Mock 适配层使用注入的 `StoreClock` 生成打印/下单时间，并按幂等键缓存结果：相同幂等键重复调用返回同一任务号/运单号与时间。Mock 幂等缓存为进程内有界缓存（最多 1000 条、24 小时过期，超限时淘汰最早条目），避免长期运行内存持续增长；进程重启或条目过期后幂等缓存失效。管理端订单列表与详情展示打印时间/重打次数、运单号与骑手信息；拣货单打印后弹窗展示云打印任务号与拣货单内容。顾客端 `GET /api/v1/orders/:orderId` 返回同一组配送字段，小程序订单详情展示骑手、运单号、配送方式与发货时间。
 
 订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。部分退款、驳回退款、退款失败回调恢复订单状态时，订单进度日志备注使用中文状态名（如「拣货中」「已支付」），不展示英文状态枚举。

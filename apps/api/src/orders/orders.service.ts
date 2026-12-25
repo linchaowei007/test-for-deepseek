@@ -438,8 +438,8 @@ export class OrdersService {
   async autoCompleteOrder(
     orderId: string,
     now: Date = new Date(),
+    timeoutMs: number | null = getOrderAutoCompleteMs(),
   ): Promise<OrderDetailView | null> {
-    const timeoutMs = getOrderAutoCompleteMs();
     if (timeoutMs === null) {
       return null;
     }

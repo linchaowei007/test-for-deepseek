@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreClock } from '../../stores/store-clock';
+import { MockIdempotencyCache } from '../mock-idempotency-cache';
 import { DeliveryService, type CreateDeliveryOrderInput } from './delivery.service';
 
 const originalMockFlag = process.env.DELIVERY_MOCK;
@@ -62,6 +63,26 @@ describe('DeliveryService (mock)', () => {
     });
     expect(otherOrder.waybillNo).not.toBe(first.waybillNo);
     expect(otherOrder.requestedAt).toBe(later);
+  });
+
+  it('expires cached mock delivery orders after the idempotency TTL', async () => {
+    process.env.DELIVERY_MOCK = 'true';
+    const fixedNow = new Date('2026-12-25T04:10:00.000Z');
+    const clock = new StoreClock();
+    const nowSpy = vi.spyOn(clock, 'now').mockReturnValue(fixedNow);
+    const service = new DeliveryService(
+      clock,
+      new MockIdempotencyCache(clock, { ttlMs: 1000 }),
+    );
+
+    const first = await service.createDeliveryOrder(deliveryInput);
+    nowSpy.mockReturnValue(new Date(fixedNow.getTime() + 999));
+    expect(await service.createDeliveryOrder(deliveryInput)).toEqual(first);
+
+    nowSpy.mockReturnValue(new Date(fixedNow.getTime() + 1000));
+    const regenerated = await service.createDeliveryOrder(deliveryInput);
+    expect(regenerated.waybillNo).toBe(first.waybillNo);
+    expect(regenerated.requestedAt).toEqual(new Date(fixedNow.getTime() + 1000));
   });
 
   it('assigns a stable mock courier for the same order', async () => {

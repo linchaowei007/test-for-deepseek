@@ -303,6 +303,42 @@ describe('admin refund evidence page interaction', () => {
     );
   });
 
+  it('reminds admins about pending refunds overdue for more than 24 hours', async () => {
+    const freshPendingRefund = {
+      ...pendingRefund,
+      id: 'refund-3',
+      refundNo: 'RF202612250001',
+      reason: '刚提交的售后申请',
+      createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    };
+    const fetchMock = createFetchMock([pendingRefund, freshPendingRefund, successRefund]);
+    await mountApp(fetchMock);
+    await openRefundsTab();
+
+    const alert = await waitFor(() =>
+      container.querySelector<HTMLElement>('.refund-overdue-alert'),
+    );
+    expect(alert.textContent).toContain('1 笔待处理退款超过 24 小时未处理');
+    expect(alert.textContent).toContain('对应订单将持续停留在配送中');
+
+    const overdueRow = await waitFor(() =>
+      [...container.querySelectorAll<HTMLElement>('.el-table__row')].find((row) =>
+        row.textContent?.includes('RF202612190001'),
+      ),
+    );
+    expect(overdueRow.querySelector('.refund-overdue-tag')?.textContent).toContain(
+      '超时未处理',
+    );
+
+    const freshRow = await waitFor(() =>
+      [...container.querySelectorAll<HTMLElement>('.el-table__row')].find((row) =>
+        row.textContent?.includes('RF202612250001'),
+      ),
+    );
+    expect(freshRow.querySelector('.refund-overdue-tag')).toBeNull();
+  });
+
   it('renders evidence thumbnails in the order detail refund records', async () => {
     const fetchMock = createFetchMock();
     await mountApp(fetchMock);
