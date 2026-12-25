@@ -1,4 +1,9 @@
-import { OrderStatus as PrismaOrderStatus, PricingMode, Prisma } from '@prisma/client';
+import {
+  OrderStatus as PrismaOrderStatus,
+  PricingMode,
+  Prisma,
+  type WechatSubscribeMessage,
+} from '@prisma/client';
 import { Injectable, Optional } from '@nestjs/common';
 import { AppError, ErrorCode, isWithinBusinessHours, type OrderStatus } from '@supermarket/shared';
 import { formatFullAddress } from '../addresses/address.util';
@@ -11,6 +16,7 @@ import {
   type CreateDeliveryOrderInput,
 } from '../integrations/delivery/delivery.service';
 import { StorageService } from '../integrations/storage/storage.service';
+import { WechatSubscribeService } from '../integrations/wechat-subscribe/wechat-subscribe.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CACHE_NAMESPACES, CacheService } from '../redis/cache.service';
@@ -48,6 +54,9 @@ const orderDetailInclude = {
     include: { evidenceImages: { orderBy: refundEvidenceOrderBy } },
   },
   supplements: { orderBy: { createdAt: 'asc' as const } },
+  subscribeMessages: {
+    orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
+  },
 } satisfies Prisma.OrderInclude;
 
 const pickingSlipOrderInclude = {
@@ -168,6 +177,7 @@ export class OrdersService {
     @Optional() private readonly cache?: CacheService,
     @Optional() private readonly cloudPrintService: CloudPrintService = new CloudPrintService(),
     @Optional() private readonly deliveryService: DeliveryService = new DeliveryService(),
+    @Optional() private readonly wechatSubscribeService?: WechatSubscribeService,
   ) {}
 
   private async enforceOrderCreateRateLimit(customerId: string): Promise<void> {
@@ -200,6 +210,16 @@ export class OrdersService {
         ),
       ),
     };
+  }
+
+  private attachSubscribeMessage(
+    order: OrderDetail,
+    message: WechatSubscribeMessage | null | undefined,
+  ): OrderDetail {
+    if (!message || order.subscribeMessages.some((existing) => existing.id === message.id)) {
+      return order;
+    }
+    return { ...order, subscribeMessages: [...order.subscribeMessages, message] };
   }
 
   async createOrder(
@@ -489,7 +509,13 @@ export class OrdersService {
     if (!order) {
       return null;
     }
-    return this.withEvidenceImageUrls(order);
+    const notification = await this.wechatSubscribeService?.notifyOrderAutoCompleted({
+      orderId: order.id,
+      orderNo: order.orderNo,
+      customerId: order.customerId,
+      completedAt: now,
+    });
+    return this.withEvidenceImageUrls(this.attachSubscribeMessage(order, notification));
   }
 
   async expireOrder(orderId: string, now: Date = new Date()): Promise<OrderDetailView | null> {
@@ -792,7 +818,16 @@ export class OrdersService {
         include: orderDetailInclude,
       });
     });
-    return this.withEvidenceImageUrls(updated);
+    const notification = await this.wechatSubscribeService?.notifyDeliveryShipped({
+      orderId: updated.id,
+      orderNo: updated.orderNo,
+      customerId: updated.customerId,
+      waybillNo: delivery.waybillNo,
+      courierName: delivery.courierName,
+      courierPhone: delivery.courierPhone,
+      deliveryRequestedAt: delivery.requestedAt,
+    });
+    return this.withEvidenceImageUrls(this.attachSubscribeMessage(updated, notification));
   }
 
   private async loadOrderForPickingSlip(orderId: string): Promise<PickingSlipOrder> {

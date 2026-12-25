@@ -134,6 +134,7 @@ function makeOrder(overrides: Partial<OrderDetail> = {}): OrderDetail {
     courierName: 'Mock 骑手 01',
     courierPhone: '13800000001',
     deliveryRequestedAt: '2026-12-25T04:00:00.000Z',
+    subscribeMessages: [],
     ...overrides,
   };
 }
@@ -220,5 +221,81 @@ describe('OrderDetailPage delivery info', () => {
 
     expect(container.textContent).not.toContain('配送信息');
     expect(container.textContent).not.toContain('运单号');
+  });
+});
+
+describe('OrderDetailPage subscribe message notifications', () => {
+  it('shows notification records with title, content, status and sent time', async () => {
+    mocks.getOrder.mockResolvedValue(
+      makeOrder({
+        subscribeMessages: [
+          {
+            id: 'message-1',
+            orderId: 'order-1',
+            customerId: 'customer-1',
+            template: 'PAYMENT_SUCCESS',
+            templateId: 'MOCK_TPL_PAYMENT_SUCCESS',
+            title: '支付成功通知',
+            content: '订单 202612250001 支付成功，实付 ¥15.00。',
+            page: '/pages/order-detail/index?id=order-1',
+            data: {},
+            status: 'SENT',
+            provider: 'WECHAT_SUBSCRIBE_MOCK',
+            providerMessageId: 'mock-subscribe-0123456789abcdef',
+            openid: 'openid-1',
+            errorMessage: null,
+            idempotencyKey: 'PAYMENT_SUCCESS:order-1',
+            sentAt: '2026-12-25T03:01:05.000Z',
+            createdAt: '2026-12-25T03:01:00.000Z',
+          },
+          {
+            id: 'message-2',
+            orderId: 'order-1',
+            customerId: 'customer-1',
+            template: 'DELIVERY_SHIPPED',
+            templateId: 'MOCK_TPL_DELIVERY_SHIPPED',
+            title: '发货通知',
+            content: '订单 202612250001 已发货，骑手 Mock 骑手 01（13800000001），运单号 MOCK20261225120000ABC123。',
+            page: '/pages/order-detail/index?id=order-1',
+            data: {},
+            status: 'FAILED',
+            provider: 'WECHAT_SUBSCRIBE_MOCK',
+            providerMessageId: null,
+            openid: null,
+            errorMessage: '微信订阅消息服务未配置',
+            idempotencyKey: 'DELIVERY_SHIPPED:order-1',
+            sentAt: null,
+            createdAt: '2026-12-25T04:00:05.000Z',
+          },
+        ],
+      }),
+    );
+
+    await act(async () => {
+      root.render(<OrderDetailPage />);
+    });
+    await waitFor(() => container.textContent?.includes('消息通知'));
+
+    expect(container.textContent).toContain('共 2 条');
+    expect(container.textContent).toContain('支付成功通知');
+    expect(container.textContent).toContain('订单 202612250001 支付成功，实付 ¥15.00。');
+    expect(container.textContent).toContain('已发送');
+    expect(container.textContent).toContain('2026-12-25 11:01');
+    expect(container.textContent).toContain('发货通知');
+    expect(container.textContent).toContain('MOCK20261225120000ABC123');
+    expect(container.textContent).toContain('发送失败');
+    expect(container.textContent).toContain('失败原因：微信订阅消息服务未配置');
+    expect(container.textContent).toContain('2026-12-25 12:00');
+  });
+
+  it('does not show the notification card when there are no records', async () => {
+    mocks.getOrder.mockResolvedValue(makeOrder({ subscribeMessages: [] }));
+
+    await act(async () => {
+      root.render(<OrderDetailPage />);
+    });
+    await waitFor(() => container.textContent?.includes('订单号：202612250001'));
+
+    expect(container.textContent).not.toContain('消息通知');
   });
 });

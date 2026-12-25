@@ -296,7 +296,7 @@
 
 ### GET /api/v1/orders/:orderId
 
-需要顾客登录态，仅可查询自己的订单。订单详情在发货后会返回配送信息：`deliveryProvider`、`deliveryOrderId`、`waybillNo`、`courierName`、`courierPhone`、`deliveryRequestedAt`；同时返回拣货单打印记录 `pickingSlipPrintedAt`、`pickingSlipReprintCount`。小程序订单详情在存在配送信息时展示骑手、运单号、配送方式与发货时间。
+需要顾客登录态，仅可查询自己的订单。订单详情在发货后会返回配送信息：`deliveryProvider`、`deliveryOrderId`、`waybillNo`、`courierName`、`courierPhone`、`deliveryRequestedAt`；同时返回拣货单打印记录 `pickingSlipPrintedAt`、`pickingSlipReprintCount` 与订阅消息记录 `subscribeMessages`（按创建时间升序，包含 `template`、`title`、`content`、`status`、`provider`、`providerMessageId`、`sentAt`、`errorMessage` 等字段）。小程序订单详情在存在配送信息时展示骑手、运单号、配送方式与发货时间，并在存在消息记录时展示“消息通知”卡片（标题、内容、已发送/发送失败状态、失败原因与时间）。
 
 ### POST /api/v1/orders/:orderId/confirm-receipt
 
@@ -556,5 +556,14 @@ hex(HMAC_SHA256(WECHAT_PAY_MOCK_SECRET, `${refundNo}|${providerRefundNo}|${amoun
 - `POST /api/v1/admin/orders/:orderId/picking-slip/print`（`ADMIN` / `STAFF`）：仅 `PICKING` 状态订单可打印，其他状态返回 `409 INVALID_ORDER_STATUS`。首次打印将 `pickingSlipPrintedAt` 记为打印时间、`pickingSlipReprintCount` 保持 `0`；之后每次打印更新时间并递增重打次数。返回的 `print` 包含 `provider`、`jobId`、`printedAt`、`isReprint`、`printCount`（第几次打印）与 `reprintCount`，`slip` 为门店、订单、收货人与商品明细快照。云打印适配层调用在数据库事务外执行，以 `picking-slip:<orderNo>:<printCount>` 作为幂等键；事务内仅对订单行加锁并用 `pickingSlipPrintedAt`、`pickingSlipReprintCount` 条件更新，并发打印冲突时自动重试，保证重打次数不丢失。云打印失败时不会写入打印时间或重打次数。
 - 管理端点击“发货”即调用 `POST /api/v1/admin/orders/:orderId/transition`（`toStatus = DELIVERING`）：先校验状态、待处理退款与称重记录，再在事务外调用配送适配层（以订单号 `orderNo` 作为幂等键，超时重试复用同一配送单，避免遗留重复配送单）；随后在短事务内对订单行加锁并复核状态，写入 `deliveryProvider`（Mock 为 `DELIVERY_MOCK`）、`deliveryOrderId`、`waybillNo`（Mock 形如 `MOCK` + 幂等键哈希前 16 位）、`courierName`、`courierPhone`、`deliveryRequestedAt` 以及状态日志。并发重复发货仅一次成功，其余返回 `409 INVALID_ORDER_STATUS`；配送下单失败时订单保持 `PICKING` 且不产生运单号，管理端提示「发货失败：<原因>」。
 - Mock 适配层使用注入的 `StoreClock` 生成打印/下单时间，并按幂等键缓存结果：相同幂等键重复调用返回同一任务号/运单号与时间。Mock 幂等缓存为进程内有界缓存（最多 1000 条、24 小时过期，超限时淘汰最早条目），避免长期运行内存持续增长；进程重启或条目过期后幂等缓存失效。管理端订单列表与详情展示打印时间/重打次数、运单号与骑手信息；拣货单打印后弹窗展示云打印任务号与拣货单内容。顾客端 `GET /api/v1/orders/:orderId` 返回同一组配送字段，小程序订单详情展示骑手、运单号、配送方式与发货时间。
+
+### 微信订阅消息 Mock
+
+- 适配层位于 `apps/api/src/integrations/wechat-subscribe/`，由 `WECHAT_SUBSCRIBE_MOCK=true` 开启本地 Mock；driver 只负责发送，`WechatSubscribeService` 负责模板内容、落库、日志与幂等去重。后续切换真实接口时替换 driver 实现即可，业务节点无需改动。
+- 触发节点：支付成功（`PAYMENT_SUCCESS`）、管理端发货（`DELIVERY_SHIPPED`，含运单号、骑手与骑手电话）、配送超时自动确认收货（`ORDER_AUTO_COMPLETED`）、退款成功（`REFUND_COMPLETED`，覆盖取消退款、售后退款、称重退差与取消后到账自动退款）。手动确认收货不发送。
+- 模板类型 `PAYMENT_SUCCESS` / `DELIVERY_SHIPPED` / `ORDER_AUTO_COMPLETED` / `REFUND_COMPLETED` 的模板 ID 可分别通过 `WECHAT_SUBSCRIBE_TEMPLATE_*` 配置，未配置时 Mock 使用 `MOCK_TPL_<模板类型>`。
+- 每次发送写入 `wechat_subscribe_messages`：包含订单、顾客、模板类型、标题、摘要内容、跳转页面、模板字段 `data`、状态（`PENDING` / `SENT` / `FAILED`）、服务商、第三方消息 ID、`openid`、失败原因与发送时间。幂等键分别为 `PAYMENT_SUCCESS:<orderId>`、`DELIVERY_SHIPPED:<orderId>`、`ORDER_AUTO_COMPLETED:<orderId>`、`REFUND_COMPLETED:<refundNo>`，重复触发或并发回调不会重复发送。
+- 通知在订单/退款事务提交后发送，属于 best-effort：driver 或消息落库失败只记录 `FAILED` 或错误日志，不影响支付、发货、自动收货与退款主流程。Mock 开关关闭时 Mock driver 返回未配置错误，消息记录为 `FAILED`（失败原因「微信订阅消息服务未配置」）。
+- 支付回调、发货、自动确认收货与退款接口响应结构不变；顾客端订单详情 `subscribeMessages` 返回该订单的通知记录，小程序展示“消息通知”卡片。
 
 订单状态机同时支持退款恢复流转：`PAID/PICKING/DELIVERING/COMPLETED → REFUNDING → REFUNDED`（全额退款完成）；部分退款成功或退款失败时允许 `REFUNDING` 恢复到进入退款前的实际订单状态。退款单创建后进入 `REFUNDING` 时，会把 `fromStatus` 更新为当时的实际前态，后续驳回或部分退款只恢复到这个状态，避免把已完成订单回退到更早状态。`PENDING_PAYMENT`、`CANCELLED` 等状态不允许发起退款流转。部分退款、驳回退款、退款失败回调恢复订单状态时，订单进度日志备注使用中文状态名（如「拣货中」「已支付」），不展示英文状态枚举。

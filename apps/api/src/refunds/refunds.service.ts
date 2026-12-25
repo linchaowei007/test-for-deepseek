@@ -5,7 +5,7 @@ import {
   RefundStatus,
   RefundType,
 } from '@prisma/client';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   AppError,
   ErrorCode,
@@ -17,6 +17,10 @@ import { decodeImageUpload } from '../integrations/storage/image-upload';
 import { assertSafeObjectKey } from '../integrations/storage/object-key';
 import { StorageService } from '../integrations/storage/storage.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
+import {
+  WechatSubscribeService,
+  type RefundCompletedNotificationInput,
+} from '../integrations/wechat-subscribe/wechat-subscribe.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
 import { RateLimitService, type RateLimitWindow } from '../redis/rate-limit.service';
@@ -145,6 +149,7 @@ export class RefundService {
     private readonly rateLimitService: RateLimitService,
     @Inject(REFUND_EVIDENCE_UPLOAD_QUOTA)
     private readonly evidenceUploadQuota: RefundEvidenceUploadQuota = DEFAULT_REFUND_EVIDENCE_UPLOAD_QUOTA,
+    @Optional() private readonly wechatSubscribeService?: WechatSubscribeService,
   ) {}
 
   private evidenceUploadWindows(): RateLimitWindow[] {
@@ -568,7 +573,7 @@ export class RefundService {
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const outcome = await this.prisma.$transaction(async (tx) => {
         const found = await tx.refundOrder.findUnique({
           where: { refundNo: input.refundNo },
           include: refundOrderInclude,
@@ -593,7 +598,10 @@ export class RefundService {
             throw new AppError(ErrorCode.CONFLICT, '退款单已使用其他第三方退款单号', 409);
           }
           const order = await tx.order.findUniqueOrThrow({ where: { id: refund.orderId } });
-          return this.toResult(refund, order.status, true);
+          return {
+            result: this.toResult(refund, order.status, true),
+            notification: null as RefundCompletedNotificationInput | null,
+          };
         }
 
         const duplicateProvider = await tx.refundOrder.findUnique({
@@ -627,8 +635,25 @@ export class RefundService {
           where: { id: refund.id },
           include: refundOrderInclude,
         });
-        return this.toResult(saved, orderStatus, false);
+        return {
+          result: this.toResult(saved, orderStatus, false),
+          notification:
+            saved.status === RefundStatus.SUCCESS
+              ? {
+                  orderId: saved.orderId,
+                  orderNo: saved.order.orderNo,
+                  customerId: saved.customerId,
+                  refundNo: saved.refundNo,
+                  amountCents: saved.amountCents,
+                  refundedAt: now,
+                }
+              : null,
+        };
       });
+      if (outcome.notification) {
+        await this.wechatSubscribeService?.notifyRefundCompleted(outcome.notification);
+      }
+      return outcome.result;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new AppError(ErrorCode.CONFLICT, '第三方退款单号已被使用', 409);

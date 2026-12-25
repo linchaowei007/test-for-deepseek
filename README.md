@@ -56,6 +56,7 @@ pnpm --filter miniprogram dev:weapp  # 监听编译小程序到 apps/miniprogram
 - 商品图片：本地对象存储驱动（`STORAGE_DRIVER=local` 存至 `apps/api/var/uploads`，预留 `STORAGE_DRIVER=cos` + `COS_*` 切换）、管理端 base64 上传/预览/删除/排序、商品与门店接口返回图片、下单保存商品图片快照；小程序首页、商品详情头图、购物车/结算缩略图、订单列表与详情展示图片；取消弹窗自动丢弃未保存上传图片，提供孤儿文件清理与本地到 COS 的一次性迁移/订单快照回填脚本
 - 管理后台订单列表、订单详情（商品/状态日志/支付记录/优惠券快照）与履约流转（开始拣货 → 发货 → 完成）
 - 云打印拣货单与同城配送 Mock：`apps/api/src/integrations/cloud-print/` 与 `delivery/` 适配层分别由 `CLOUD_PRINT_MOCK`、`DELIVERY_MOCK` 控制；订单进入 `PICKING` 后管理端可打印/重打拣货单并记录打印时间与重打次数，点击发货调用配送下单生成运单号、骑手与发货时间；外部调用在数据库事务外执行并携带幂等键（拣货单 `orderNo + 打印序号`，配送 `orderNo`），失败时管理端明确提示；Mock 幂等缓存有界（最多 1000 条、24 小时过期）避免内存增长；小程序订单详情展示骑手与运单信息；Mock 关闭时返回 `501` 且不写入状态
+- 微信订阅消息 Mock：`apps/api/src/integrations/wechat-subscribe/` 适配层由 `WECHAT_SUBSCRIBE_MOCK` 控制，driver 仅负责发送、service 负责模板与落库；在支付成功、发货（运单/骑手）、配送超时自动确认收货、退款完成节点于事务提交后 best-effort 发送并写入 `wechat_subscribe_messages`（幂等键去重，失败记录 `FAILED` 且不影响主流程）；顾客端订单详情返回 `subscribeMessages`，小程序展示“消息通知”卡片
 - 顾客确认收货：`POST /api/v1/orders/:orderId/confirm-receipt` 仅本人可调用，`DELIVERING` 订单经状态机流转 `COMPLETED` 并写状态日志，重复/并发请求幂等返回同一订单；小程序订单详情在配送中展示“确认收货”按钮
 - 配送中超时自动确认收货：`OrderExpiryService` 每 30 秒扫描发货超过 `ORDER_AUTO_COMPLETE_HOURS`（默认 24 小时，`0` 关闭）的 `DELIVERING` 订单，经状态机自动流转为 `COMPLETED` 并写状态日志（备注“系统超时自动确认收货”）；扫描直接排除存在待处理退款的订单，管理端售后退款列表对超过 24 小时未处理的待处理退款显示超时提醒与“超时未处理”标签
 - 售后凭证图片：复用对象存储抽象新增顾客端上传接口 `POST /api/v1/refunds/evidence-images`（登录校验、魔数校验、单张 2MB、按顾客限流 10 次/分钟与 50 次/24 小时、售后单最多 6 张），小程序申请售后可上传并展示凭证，管理端退款列表/订单详情/退款详情弹窗展示缩略图

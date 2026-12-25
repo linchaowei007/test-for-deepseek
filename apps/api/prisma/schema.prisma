@@ -71,6 +71,19 @@ enum AdminRole {
   STAFF
 }
 
+enum WechatSubscribeTemplate {
+  PAYMENT_SUCCESS
+  DELIVERY_SHIPPED
+  ORDER_AUTO_COMPLETED
+  REFUND_COMPLETED
+}
+
+enum WechatSubscribeStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
 model Store {
   id               String    @id @default(cuid())
   name             String
@@ -184,6 +197,7 @@ model Customer {
   refundEvidenceUploads RefundEvidenceUpload[]
   supplements           SupplementCharge[]
   addresses             Address[]
+  subscribeMessages     WechatSubscribeMessage[]
 
   @@map("customers")
 }
@@ -265,6 +279,7 @@ model Order {
   payments       Payment[]
   refundOrders   RefundOrder[]
   supplements    SupplementCharge[]
+  subscribeMessages WechatSubscribeMessage[]
 
   @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
@@ -403,6 +418,33 @@ model SupplementCharge {
 
   @@index([orderId])
   @@map("supplement_charges")
+}
+
+model WechatSubscribeMessage {
+  id                String                  @id @default(cuid())
+  orderId           String                  @map("order_id")
+  customerId        String                  @map("customer_id")
+  template          WechatSubscribeTemplate
+  templateId        String                  @map("template_id")
+  title             String
+  content           String                  @db.Text
+  page              String?
+  data              Json
+  status            WechatSubscribeStatus   @default(PENDING)
+  provider          String
+  providerMessageId String?                 @map("provider_message_id")
+  openid            String?
+  errorMessage      String?                 @map("error_message") @db.Text
+  idempotencyKey    String                  @unique @map("idempotency_key")
+  sentAt            DateTime?               @map("sent_at")
+  createdAt         DateTime                @default(now()) @map("created_at")
+
+  order    Order    @relation(fields: [orderId], references: [id])
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([orderId, createdAt])
+  @@index([customerId, createdAt])
+  @@map("wechat_subscribe_messages")
 }
 
 model Coupon {

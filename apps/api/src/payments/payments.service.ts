@@ -3,6 +3,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { AppError, ErrorCode } from '@supermarket/shared';
 import { CouponService } from '../coupons/coupon.service';
 import { WechatPayService } from '../integrations/wechat-pay/wechat-pay.service';
+import { WechatSubscribeService } from '../integrations/wechat-subscribe/wechat-subscribe.service';
 import { OrderStateMachine } from '../orders/order-state-machine';
 import { PrismaService } from '../prisma/prisma.service';
 import { RateLimitService, type RateLimitWindow } from '../redis/rate-limit.service';
@@ -33,6 +34,7 @@ export class PaymentsService {
     private readonly couponService: CouponService,
     private readonly refundService: RefundService,
     @Optional() private readonly rateLimitService?: RateLimitService,
+    @Optional() private readonly wechatSubscribeService?: WechatSubscribeService,
   ) {}
 
   private async enforceMockPayRateLimit(customerId: string): Promise<void> {
@@ -91,7 +93,17 @@ export class PaymentsService {
     }
 
     try {
-      const outcome: { result: PaymentCallbackResult; lateRefundId?: string } =
+      const outcome: {
+        result: PaymentCallbackResult;
+        lateRefundId?: string;
+        paymentSuccess?: {
+          orderId: string;
+          orderNo: string;
+          customerId: string;
+          amountCents: number;
+          paidAt: Date;
+        };
+      } =
         await this.prisma.$transaction(async (tx) => {
         const existingPayment = await tx.payment.findUnique({
           where: { transactionId: input.transactionId },
@@ -157,9 +169,10 @@ export class PaymentsService {
 
         OrderStateMachine.assertTransition(order.status, OrderStatus.PAID);
 
+        const paidAt = new Date();
         const updated = await tx.order.updateMany({
           where: { id: order.id, status: OrderStatus.PENDING_PAYMENT },
-          data: { status: OrderStatus.PAID, paidAt: new Date() },
+          data: { status: OrderStatus.PAID, paidAt },
         });
         if (updated.count !== 1) {
           throw new AppError(ErrorCode.INVALID_ORDER_STATUS, '订单状态已变化，请重试', 409);
@@ -191,6 +204,13 @@ export class PaymentsService {
             transactionId: input.transactionId,
             idempotent: false,
           } satisfies PaymentCallbackResult,
+          paymentSuccess: {
+            orderId: order.id,
+            orderNo: order.orderNo,
+            customerId: order.customerId,
+            amountCents: input.amountCents,
+            paidAt,
+          },
         };
       });
 
@@ -204,6 +224,9 @@ export class PaymentsService {
             }`,
           );
         }
+      }
+      if (outcome.paymentSuccess) {
+        await this.wechatSubscribeService?.notifyPaymentSuccess(outcome.paymentSuccess);
       }
       return outcome.result;
     } catch (error) {

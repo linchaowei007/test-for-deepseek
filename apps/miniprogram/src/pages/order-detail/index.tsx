@@ -38,6 +38,12 @@ const DELIVERY_PROVIDER_LABELS: Record<string, string> = {
   DELIVERY_MOCK: '同城配送（Mock）',
 };
 
+const SUBSCRIBE_STATUS_LABELS: Record<string, string> = {
+  PENDING: '发送中',
+  SENT: '已发送',
+  FAILED: '发送失败',
+};
+
 const MAX_EVIDENCE_IMAGE_BYTES = 2 * 1024 * 1024;
 
 interface UploadedEvidenceImage {
@@ -700,6 +706,34 @@ export default function OrderDetailPage() {
               </View>
             ))}
           </View>
+
+          {order.subscribeMessages.length > 0 ? (
+            <View className='card'>
+              <View className='row-between' style={{ marginBottom: '12rpx' }}>
+                <Text className='subtitle'>消息通知</Text>
+                <Text className='muted'>共 {order.subscribeMessages.length} 条</Text>
+              </View>
+              {order.subscribeMessages.map((message) => (
+                <View key={message.id} className='notify-log'>
+                  <View className='row-between'>
+                    <Text className='notify-log__title'>{message.title}</Text>
+                    <Text
+                      className={`notify-status notify-status--${message.status.toLowerCase()}`}
+                    >
+                      {SUBSCRIBE_STATUS_LABELS[message.status] ?? message.status}
+                    </Text>
+                  </View>
+                  <View className='notify-log__content'>{message.content}</View>
+                  {message.status === 'FAILED' && message.errorMessage ? (
+                    <View className='muted'>失败原因：{message.errorMessage}</View>
+                  ) : null}
+                  <View className='muted'>
+                    {formatDateTime(message.sentAt ?? message.createdAt)}
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
 
           {order.payments.length > 0 ? (
             <View className='card'>

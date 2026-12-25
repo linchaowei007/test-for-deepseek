@@ -134,3 +134,47 @@
 .refund-status--failed {
   color: #c62828;
 }
+
+.notify-log {
+  padding: 16rpx 0;
+  font-size: 26rpx;
+  border-bottom: 1rpx solid #eef2ef;
+}
+
+.notify-log:first-of-type {
+  padding-top: 0;
+}
+
+.notify-log:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.notify-log__title {
+  font-weight: 600;
+  color: #1f2d24;
+}
+
+.notify-log__content {
+  margin: 8rpx 0;
+  line-height: 1.55;
+  color: #3d4a41;
+}
+
+.notify-status {
+  flex-shrink: 0;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.notify-status--sent {
+  color: #16824a;
+}
+
+.notify-status--pending {
+  color: #b45d00;
+}
+
+.notify-status--failed {
+  color: #c62828;
+}

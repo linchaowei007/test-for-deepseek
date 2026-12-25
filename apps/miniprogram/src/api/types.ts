@@ -179,6 +179,34 @@ export interface SupplementCharge {
   paidAt: string | null;
 }
 
+export type WechatSubscribeTemplate =
+  | 'PAYMENT_SUCCESS'
+  | 'DELIVERY_SHIPPED'
+  | 'ORDER_AUTO_COMPLETED'
+  | 'REFUND_COMPLETED';
+
+export type WechatSubscribeStatus = 'PENDING' | 'SENT' | 'FAILED';
+
+export interface WechatSubscribeMessageRecord {
+  id: string;
+  orderId: string;
+  customerId: string;
+  template: WechatSubscribeTemplate;
+  templateId: string;
+  title: string;
+  content: string;
+  page: string | null;
+  data: Record<string, { value: string }>;
+  status: WechatSubscribeStatus;
+  provider: string;
+  providerMessageId: string | null;
+  openid: string | null;
+  errorMessage: string | null;
+  idempotencyKey: string;
+  sentAt: string | null;
+  createdAt: string;
+}
+
 export interface OrderSummary {
   id: string;
   orderNo: string;
@@ -217,6 +245,7 @@ export interface OrderDetail extends OrderSummary {
   payments: PaymentRecord[];
   refundOrders: RefundRecord[];
   supplements: SupplementCharge[];
+  subscribeMessages: WechatSubscribeMessageRecord[];
 }
 
 export interface CreateOrderPayload {
